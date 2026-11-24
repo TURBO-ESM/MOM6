@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 !> Provides the Montgomery potential form of pressure gradient
 module MOM_PressureForce_Mont
@@ -25,6 +26,7 @@ implicit none ; private
 
 public PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss, Set_pbce_Bouss
 public Set_pbce_nonBouss, PressureForce_Mont_init
+public PressureForce_Mont_Bouss_pre, PressureForce_Mont_nonBouss_pre, PressureForce_Mont_post
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
@@ -67,7 +69,8 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce, eta)
+subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, e_sal, e_tide_eq, e_tide_sal, &
+                                       pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -80,6 +83,13 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pb
   type(PressureForce_Mont_CS),                intent(inout) :: CS  !< Control structure for Montgomery potential PGF
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean or
                                                                  !! atmosphere-ocean [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
+    e_sal       !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                                     optional, intent(out) :: pbce !< The baroclinic pressure anomaly in
                                                                  !! each layer due to free surface height anomalies,
@@ -109,10 +119,6 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pb
                   ! of a reduced gravity form of the equations [L2 T-2 ~> m2 s-2].
     dp_star, &    ! Layer thickness after compensation for compressibility [R L2 T-2 ~> Pa].
     SSH, &        ! The sea surface height anomaly, in depth units [Z ~> m].
-    e_sal, &      ! Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-    e_tide_eq,  & ! Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
-    e_tide_sal, & ! Bottom geopotential anomaly due to harmonic self-attraction and loading
-                  ! specific to tides [Z ~> m].
     geopot_bot    !   Bottom geopotential relative to a temporally fixed reference value,
                   ! including any tidal contributions [L2 T-2 ~> m2 s-2].
   real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
@@ -146,15 +152,6 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pb
   use_p_atm = associated(p_atm)
   is_split = present(pbce)
   use_EOS = associated(tv%eqn_of_state)
-
-  if (.not.CS%initialized) call MOM_error(FATAL, &
-      "MOM_PressureForce_Mont: Module must be initialized before it is used.")
-
-  if (use_EOS) then
-    if (query_compressible(tv%eqn_of_state)) call MOM_error(FATAL, &
-      "PressureForce_Mont_nonBouss: The Montgomery form of the pressure force "//&
-      "can no longer be used with a compressible EOS. Use #define ANALYTIC_FV_PGF.")
-  endif
 
   I_gEarth = 1.0 / GV%g_Earth
   dp_neglect = GV%g_Earth * GV%H_to_RZ * GV%H_subroundoff
@@ -227,7 +224,6 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pb
 
   ! Calculate and add the tidal geopotential anomaly.
   if (CS%tides) then
-    call calc_tidal_forcing(CS%Time, e_tide_eq, e_tide_sal, G, US, CS%tides_CSp)
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       geopot_bot(i,j) = geopot_bot(i,j) - GV%g_Earth*(e_tide_eq(i,j) + e_tide_sal(i,j))
@@ -364,16 +360,40 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pb
     enddo
   endif ! use_EOS
 
-  if (CS%id_PFu_bc>0) call post_data(CS%id_PFu_bc, CS%PFu_bc, CS%diag)
-  if (CS%id_PFv_bc>0) call post_data(CS%id_PFv_bc, CS%PFv_bc, CS%diag)
-  ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
-  ! New diagnostics are given for each individual field.
-  if (CS%id_e_tide>0) call post_data(CS%id_e_tide, e_sal+e_tide_eq+e_tide_sal, CS%diag)
-  if (CS%id_e_sal>0) call post_data(CS%id_e_sal, e_sal, CS%diag)
-  if (CS%id_e_tide_eq>0) call post_data(CS%id_e_tide_eq, e_tide_eq, CS%diag)
-  if (CS%id_e_tide_sal>0) call post_data(CS%id_e_tide_sal, e_tide_sal, CS%diag)
-
 end subroutine PressureForce_Mont_nonBouss
+
+!> The Fortran-only work PressureForce_Mont_nonBouss needs done before it: checks that the module is
+!! initialized and that the equation of state is supported, and the tidal geopotential anomalies.
+subroutine PressureForce_Mont_nonBouss_pre(tv, G, US, CS, e_tide_eq, e_tide_sal)
+  type(thermo_var_ptrs),            intent(in)    :: tv  !< Thermodynamic variables.
+  type(ocean_grid_type),            intent(in)    :: G   !< Ocean grid structure.
+  type(unit_scale_type),            intent(in)    :: US  !< A dimensional unit scaling type
+  type(PressureForce_Mont_CS),      intent(in)    :: CS  !< Control structure for Montgomery potential PGF
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides [Z ~> m].
+  ! Local variables
+  logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
+
+  use_EOS = associated(tv%eqn_of_state)
+
+  if (.not.CS%initialized) call MOM_error(FATAL, &
+      "MOM_PressureForce_Mont: Module must be initialized before it is used.")
+
+  if (use_EOS) then
+    if (query_compressible(tv%eqn_of_state)) call MOM_error(FATAL, &
+      "PressureForce_Mont_nonBouss: The Montgomery form of the pressure force "//&
+      "can no longer be used with a compressible EOS. Use #define ANALYTIC_FV_PGF.")
+  endif
+
+  ! Calculate and add the tidal geopotential anomaly.
+  if (CS%tides) then
+    call calc_tidal_forcing(CS%Time, e_tide_eq, e_tide_sal, G, US, CS%tides_CSp)
+  endif
+
+end subroutine PressureForce_Mont_nonBouss_pre
 
 !> \brief Boussinesq Montgomery-potential form of pressure gradient
 !!
@@ -382,7 +402,8 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce, eta)
+subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, e_sal, e_tide_eq, e_tide_sal, &
+                                    pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -395,6 +416,14 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
   type(PressureForce_Mont_CS),                intent(inout) :: CS  !< Control structure for Montgomery potential PGF
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean or
                                                                 !! atmosphere-ocean [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_sal       !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources
+                !! [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides, in depth units [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure anomaly in
                                                                 !! each layer due to free surface height anomalies
                                                                 !! [L2 T-2 H-1 ~> m s-2].
@@ -418,12 +447,6 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
                 ! the deepest variable density near-surface layer [R ~> kg m-3].
   real :: h_star(SZI_(G),SZJ_(G)) ! Layer thickness after compensation
                              ! for compressibility [Z ~> m].
-  real :: SSH(SZI_(G),SZJ_(G)) ! The sea surface height anomaly, in depth units [Z ~> m].
-  real :: e_sal(SZI_(G),SZJ_(G)) ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-  real :: e_tide_eq(SZI_(G),SZJ_(G)) ! Bottom geopotential anomaly due to tidal forces from astronomical sources
-                                     ! [Z ~> m].
-  real :: e_tide_sal(SZI_(G),SZJ_(G)) ! Bottom geopotential anomaly due to harmonic self-attraction and loading
-                                      ! specific to tides, in depth units [Z ~> m].
   real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
                              ! density [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
   real :: I_Rho0             ! 1/Rho0 [R-1 ~> m3 kg-1].
@@ -452,15 +475,6 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
   is_split = present(pbce)
   use_EOS = associated(tv%eqn_of_state)
 
-  if (.not.CS%initialized) call MOM_error(FATAL, &
-       "MOM_PressureForce_Mont: Module must be initialized before it is used.")
-
-  if (use_EOS) then
-    if (query_compressible(tv%eqn_of_state)) call MOM_error(FATAL, &
-      "PressureForce_Mont_Bouss: The Montgomery form of the pressure force "//&
-      "can no longer be used with a compressible EOS. Use #define ANALYTIC_FV_PGF.")
-  endif
-
   dz_neglect = GV%dZ_subroundoff
   I_Rho0 = 1.0/CS%Rho0
   G_Rho0 = GV%g_Earth / GV%Rho0
@@ -472,18 +486,6 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
 
   ! Calculate and add the self-attraction and loading geopotential anomaly.
   if (CS%calculate_SAL) then
-    !   Determine the surface height anomaly for calculating self attraction
-    ! and loading.  This should really be based on bottom pressure anomalies,
-    ! but that is not yet implemented, and the current form is correct for
-    ! barotropic tides.
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1 ; SSH(i,j) = min(-G%bathyT(i,j) - G%meanSL(i,j), 0.0) ; enddo
-      do k=1,nz ; do i=Isq,Ieq+1
-        SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
-      enddo ; enddo
-    enddo
-    call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e(i,j,nz+1) = e(i,j,nz+1) - e_sal(i,j)
@@ -492,7 +494,6 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
 
   ! Calculate and add the tidal geopotential anomaly.
   if (CS%tides) then
-    call calc_tidal_forcing(CS%Time, e_tide_eq, e_tide_sal, G, US, CS%tides_CSp)
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e(i,j,nz+1) = e(i,j,nz+1) - (e_tide_eq(i,j) + e_tide_sal(i,j))
@@ -635,6 +636,82 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
     endif
   endif
 
+end subroutine PressureForce_Mont_Bouss
+
+!> The Fortran-only work PressureForce_Mont_Bouss needs done before it: checks that the module is
+!! initialized and that the equation of state is supported, and the self-attraction and loading and
+!! tidal geopotential anomalies.
+subroutine PressureForce_Mont_Bouss_pre(h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
+  type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure.
+  type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure.
+  type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in)    :: h   !< Layer thickness [H ~> m].
+  type(thermo_var_ptrs),                     intent(in)    :: tv  !< Thermodynamic variables.
+  type(PressureForce_Mont_CS),               intent(in)    :: CS  !< Control structure for Montgomery potential PGF
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_sal       !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources
+                !! [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides, in depth units [Z ~> m].
+  ! Local variables
+  real :: SSH(SZI_(G),SZJ_(G)) ! The sea surface height anomaly, in depth units [Z ~> m].
+  logical :: use_EOS         ! If true, density is calculated from T & S using
+                             ! an equation of state.
+  integer :: Isq, Ieq, Jsq, Jeq, nz
+  integer :: i, j, k
+
+  nz = GV%ke
+  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+
+  use_EOS = associated(tv%eqn_of_state)
+
+  if (.not.CS%initialized) call MOM_error(FATAL, &
+       "MOM_PressureForce_Mont: Module must be initialized before it is used.")
+
+  if (use_EOS) then
+    if (query_compressible(tv%eqn_of_state)) call MOM_error(FATAL, &
+      "PressureForce_Mont_Bouss: The Montgomery form of the pressure force "//&
+      "can no longer be used with a compressible EOS. Use #define ANALYTIC_FV_PGF.")
+  endif
+
+  ! Calculate and add the self-attraction and loading geopotential anomaly.
+  if (CS%calculate_SAL) then
+    !   Determine the surface height anomaly for calculating self attraction
+    ! and loading.  This should really be based on bottom pressure anomalies,
+    ! but that is not yet implemented, and the current form is correct for
+    ! barotropic tides.
+    !$OMP parallel do default(shared)
+    do j=Jsq,Jeq+1
+      do i=Isq,Ieq+1 ; SSH(i,j) = min(-G%bathyT(i,j) - G%meanSL(i,j), 0.0) ; enddo
+      do k=1,nz ; do i=Isq,Ieq+1
+        SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
+      enddo ; enddo
+    enddo
+    call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+  endif
+
+  ! Calculate and add the tidal geopotential anomaly.
+  if (CS%tides) then
+    call calc_tidal_forcing(CS%Time, e_tide_eq, e_tide_sal, G, US, CS%tides_CSp)
+  endif
+
+end subroutine PressureForce_Mont_Bouss_pre
+
+!> The diagnostics PressureForce_Mont_Bouss and PressureForce_Mont_nonBouss post, done after them.
+subroutine PressureForce_Mont_post(G, CS, e_sal, e_tide_eq, e_tide_sal)
+  type(ocean_grid_type),            intent(in) :: G   !< Ocean grid structure.
+  type(PressureForce_Mont_CS),      intent(in) :: CS  !< Control structure for Montgomery potential PGF
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    e_sal       !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides [Z ~> m].
+
   if (CS%id_PFu_bc>0) call post_data(CS%id_PFu_bc, CS%PFu_bc, CS%diag)
   if (CS%id_PFv_bc>0) call post_data(CS%id_PFv_bc, CS%PFv_bc, CS%diag)
   ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
@@ -644,7 +721,7 @@ subroutine PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, pbce,
   if (CS%id_e_tide_eq>0) call post_data(CS%id_e_tide_eq, e_tide_eq, CS%diag)
   if (CS%id_e_tide_sal>0) call post_data(CS%id_e_tide_sal, e_tide_sal, CS%diag)
 
-end subroutine PressureForce_Mont_Bouss
+end subroutine PressureForce_Mont_post
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the free surface height.

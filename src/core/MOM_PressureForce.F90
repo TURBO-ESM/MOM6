@@ -13,9 +13,13 @@ use MOM_grid, only : ocean_grid_type
 use MOM_PressureForce_FV, only : PressureForce_FV_Bouss, PressureForce_FV_nonBouss
 use MOM_PressureForce_FV, only : PressureForce_FV_init
 use MOM_PressureForce_FV, only : PressureForce_FV_CS
+use MOM_PressureForce_FV, only : PressureForce_FV_Bouss_pre, PressureForce_FV_Bouss_post
+use MOM_PressureForce_FV, only : PressureForce_FV_nonBouss_pre, PressureForce_FV_nonBouss_post
 use MOM_PressureForce_Mont, only : PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss
 use MOM_PressureForce_Mont, only : PressureForce_Mont_init
 use MOM_PressureForce_Mont, only : PressureForce_Mont_CS
+use MOM_PressureForce_Mont, only : PressureForce_Mont_Bouss_pre, PressureForce_Mont_nonBouss_pre
+use MOM_PressureForce_Mont, only : PressureForce_Mont_post
 use MOM_self_attr_load, only : SAL_CS
 use MOM_tidal_forcing, only : tidal_forcing_CS
 use MOM_unit_scaling, only : unit_scale_type
@@ -63,14 +67,62 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   real, dimension(SZI_(G),SZJ_(G)), &
                  optional, intent(out) :: eta  !< The bottom mass used to calculate PFu and PFv,
                                                !! [H ~> m or kg m-2], with any tidal contributions.
+  ! Local variables
+  real, dimension(SZI_(G),SZJ_(G)) :: &
+    e_sal, &          ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+    e_tidal_eq, &     ! The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+    e_tidal_sal, &    ! The bottom geopotential anomaly due to harmonic self-attraction and loading
+                      ! specific to tides [Z ~> m].
+    e_sal_and_tide, & ! The summation of self-attraction and loading and tidal forcing [Z ~> m].
+    e_sal_diag        ! e_sal as the finite volume forms post it, before any later change to it [Z ~> m].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
+    MassWt_u    ! The fractional mass weighting at a u-point [nondim].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
+    MassWt_v    ! The fractional mass weighting at a v-point [nondim].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)) :: &
+    rho_pgf, rho_stanley_pgf ! Density [R ~> kg m-3] from EOS with and without SGS T variance
+                             ! in Stanley parameterization.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)) :: &
+    p_stanley   ! Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
 
-  call PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pbce, eta)
+  if (CS%Analytic_FV_PGF) then
+    if (GV%Boussinesq) then
+      call PressureForce_FV_Bouss_pre(h, G, GV, US, CS%PressureForce_FV, e_sal, e_tidal_eq, e_tidal_sal, &
+                                      e_sal_and_tide)
+    else
+      call PressureForce_FV_nonBouss_pre(tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_tidal_eq, e_tidal_sal)
+    endif
+  else
+    if (GV%Boussinesq) then
+      call PressureForce_Mont_Bouss_pre(h, tv, G, GV, US, CS%PressureForce_Mont, e_sal, e_tidal_eq, e_tidal_sal)
+    else
+      call PressureForce_Mont_nonBouss_pre(tv, G, US, CS%PressureForce_Mont, e_tidal_eq, e_tidal_sal)
+    endif
+  endif
+
+  call PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, &
+                        e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf, &
+                        pbce, eta)
+
+  if (CS%Analytic_FV_PGF) then
+    if (GV%Boussinesq) then
+      call PressureForce_FV_Bouss_post(G, GV, CS%PressureForce_FV, ADp, e_sal_diag, e_tidal_eq, e_tidal_sal, &
+                                       e_sal_and_tide, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf)
+    else
+      call PressureForce_FV_nonBouss_post(G, GV, CS%PressureForce_FV, ADp, e_sal_diag, e_tidal_eq, e_tidal_sal, &
+                                          e_sal_and_tide, MassWt_u, MassWt_v)
+    endif
+  else
+    call PressureForce_Mont_post(G, CS%PressureForce_Mont, e_sal, e_tidal_eq, e_tidal_sal)
+  endif
 
 end subroutine PressureForce
 
 !> The implementation of PressureForce (the root of its call tree): calls the finite volume or
 !! Montgomery potential form of the pressure force, in its Boussinesq or non-Boussinesq version.
-subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pbce, eta)
+subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
+                            e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
+                            rho_pgf, rho_stanley_pgf, pbce, eta)
   type(ocean_grid_type),   intent(in)  :: G    !< The ocean's grid structure
   type(verticalGrid_type), intent(in)  :: GV   !< The ocean's vertical grid structure
   type(unit_scale_type),   intent(in)  :: US   !< A dimensional unit scaling type
@@ -86,6 +138,30 @@ subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm,
   type(accel_diag_ptrs),   pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),    pointer     :: p_atm !< The pressure at the ice-ocean or
                                                !! atmosphere-ocean interface [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)), &
+                           intent(inout) :: e_sal !< The bottom geopotential anomaly due to
+                                               !! self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), &
+                           intent(inout) :: e_tidal_eq !< The bottom geopotential anomaly due to tidal
+                                               !! forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), &
+                           intent(inout) :: e_tidal_sal !< The bottom geopotential anomaly due to harmonic
+                                               !! self-attraction and loading specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), &
+                           intent(inout) :: e_sal_and_tide !< The summation of self-attraction and loading
+                                               !! and tidal forcing [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), &
+                           intent(out) :: e_sal_diag !< e_sal as the finite volume forms post it, before
+                                               !! any later change to it [Z ~> m].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), &
+                           intent(out) :: MassWt_u !< The fractional mass weighting at a u-point [nondim].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), &
+                           intent(out) :: MassWt_v !< The fractional mass weighting at a v-point [nondim].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)), &
+                           intent(out) :: p_stanley !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)), &
+                           intent(out) :: rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with
+                                               !! and without SGS T variance in Stanley parameterization.
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                  optional, intent(out) :: pbce !< The baroclinic pressure anomaly in each layer
                                                !! due to eta anomalies [L2 T-2 H-1 ~> m s-2 or m4 s-2 kg-1].
@@ -96,18 +172,21 @@ subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm,
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
       call PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS%PressureForce_FV, &
-                                   ALE_CSp, ADp, p_atm, pbce, eta)
+                                   ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
+                                   e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf, &
+                                   pbce, eta)
     else
       call PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS%PressureForce_FV, &
-                                      ALE_CSp, ADp, p_atm, pbce, eta)
+                                      ALE_CSp, ADp, p_atm, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
+                                      e_sal_diag, MassWt_u, MassWt_v, pbce, eta)
     endif
   else
     if (GV%Boussinesq) then
       call PressureForce_Mont_Bouss(h, tv, PFu, PFv, G, GV, US, CS%PressureForce_Mont, &
-                                    p_atm, pbce, eta)
+                                    p_atm, e_sal, e_tidal_eq, e_tidal_sal, pbce, eta)
     else
       call PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS%PressureForce_Mont, &
-                                       p_atm, pbce, eta)
+                                       p_atm, e_sal, e_tidal_eq, e_tidal_sal, pbce, eta)
     endif
   endif
 

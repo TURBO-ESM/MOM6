@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 !> Finite volume pressure gradient (integrated by quadrature or analytically)
 module MOM_PressureForce_FV
@@ -32,6 +33,8 @@ implicit none ; private
 
 public PressureForce_FV_init
 public PressureForce_FV_Bouss, PressureForce_FV_nonBouss
+public PressureForce_FV_Bouss_pre, PressureForce_FV_Bouss_post
+public PressureForce_FV_nonBouss_pre, PressureForce_FV_nonBouss_post
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
@@ -131,7 +134,8 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pbce, eta)
+subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
+                                     e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -144,6 +148,21 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
                                                            !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing, used for recovering
+                   !! old answers only [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
+    e_sal_diag     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
+                   !! copied where it is posted as a diagnostic, before any later change to it.
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    MassWt_u       !< The fractional mass weighting at a u-point [nondim].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: &
+    MassWt_v       !< The fractional mass weighting at a v-point [nondim].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
                                                            !! anomaly in each layer due to eta anomalies
                                                            !! [L2 T-2 H-1 ~> m4 s-2 kg-1].
@@ -173,11 +192,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     pbot, &     ! Total bottom pressure for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
     e_sal, &    ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-    e_tidal_eq,  & ! The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
-    e_tidal_sal, & ! The bottom geopotential anomaly due to harmonic self-attraction and loading
-                  ! specific to tides [Z ~> m].
-    e_sal_and_tide, & ! The summation of self-attraction and loading and tidal forcing, used for recovering
-                  ! old answers only [Z ~> m].
     dM          ! The barotropic adjustment to the Montgomery potential to
                 ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: &
@@ -236,10 +250,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   real, dimension(SZI_(G),SZJB_(G)) :: &
     delta_p_y           ! If using flattest interface for reset integral, store y interface
                         ! differences [R L2 T-2 ~> Pa]
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
-    MassWt_u    ! The fractional mass weighting at a u-point [nondim].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
-    MassWt_v    ! The fractional mass weighting at a v-point [nondim].
   real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
                              ! density, [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
   real :: dp_sfc             ! The change in surface pressure between adjacent cells [R L2 T-2 ~> Pa]
@@ -284,13 +294,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
   EOSdom_u(1) = Isq - (G%IsdB-1) ; EOSdom_u(2) = Ieq - (G%IsdB-1)
   EOSdom_v(1) = is - (G%isd-1)   ; EOSdom_v(2) = ie - (G%isd-1)
-
-  if (.not.CS%initialized) call MOM_error(FATAL, &
-       "MOM_PressureForce_FV_nonBouss: Module must be initialized before it is used.")
-
-  if (CS%use_stanley_pgf) call MOM_error(FATAL, &
-       "MOM_PressureForce_FV_nonBouss: The Stanley parameterization is not yet "//&
-       "implemented in non-Boussinesq mode.")
 
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv%eqn_of_state)
@@ -383,8 +386,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
                     P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
         elseif ( CS%Recon_Scheme == 2 ) then
-          call MOM_error(FATAL, "PressureForce_FV_nonBouss: "//&
-                         "int_spec_vol_dp_generic_ppm does not exist yet.")
         !  call int_spec_vol_dp_generic_ppm ( tv%T(:,:,k), T_t(:,:,k), T_b(:,:,k), &
         !            tv%S(:,:,k), S_t(:,:,k), S_b(:,:,k), p(:,:,K), p(:,:,K+1), &
         !            alpha_ref, G%HI, tv%eqn_of_state, dza(:,:,k), intp_dza(:,:,k), &
@@ -466,7 +467,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   ! Calculate and add tidal geopotential height anomaly to interface height.
   if (CS%tides) then
     if ((CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq)) then
-      call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         za(i,j,1) = za(i,j,1) - GV%g_Earth * (e_tidal_eq(i,j) + e_tidal_sal(i,j))
@@ -905,9 +905,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     endif
   endif
 
-  if (CS%id_MassWt_u>0) call post_data(CS%id_MassWt_u, MassWt_u, CS%diag)
-  if (CS%id_MassWt_v>0) call post_data(CS%id_MassWt_v, MassWt_v, CS%diag)
-
   ! Diagnostics for tidal forcing and SAL height anomaly
   if (CS%id_e_tide>0) then
     ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
@@ -915,11 +912,8 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     if (CS%tides_answer_date>20230630) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e_sal_and_tide(i,j) = e_sal(i,j) + e_tidal_eq(i,j) + e_tidal_sal(i,j)
     enddo ; enddo ; endif
-    call post_data(CS%id_e_tide, e_sal_and_tide, CS%diag)
   endif
-  if (CS%id_e_sal>0) call post_data(CS%id_e_sal, e_sal, CS%diag)
-  if (CS%id_e_tidal_eq>0) call post_data(CS%id_e_tidal_eq, e_tidal_eq, CS%diag)
-  if (CS%id_e_tidal_sal>0) call post_data(CS%id_e_tidal_sal, e_tidal_sal, CS%diag)
+  if (CS%id_e_sal>0) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
   if (CS%calculate_SAL .and. (associated(ADp%sal_u) .or. associated(ADp%sal_v))) then
@@ -932,8 +926,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     if (associated(ADp%sal_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
       ADp%sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * GV%g_Earth * G%IdyCv(i,J)
     enddo ; enddo ; enddo ; endif
-    if (CS%id_sal_u>0) call post_data(CS%id_sal_u, ADp%sal_u, CS%diag)
-    if (CS%id_sal_v>0) call post_data(CS%id_sal_v, ADp%sal_v, CS%diag)
   endif
 
   if (CS%tides .and. (associated(ADp%tides_u) .or. associated(ADp%tides_v))) then
@@ -943,10 +935,101 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     if (associated(ADp%tides_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
       ADp%tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * GV%g_Earth * G%IdyCv(i,J)
     enddo ; enddo ; enddo ; endif
+  endif
+end subroutine PressureForce_FV_nonBouss
+
+!> The Fortran-only work PressureForce_FV_nonBouss needs done before it: checks that the module is
+!! initialized and that the configuration is supported, and the tidal geopotential anomalies.
+subroutine PressureForce_FV_nonBouss_pre(tv, G, GV, US, CS, ALE_CSp, e_tidal_eq, e_tidal_sal)
+  type(thermo_var_ptrs),            intent(in)    :: tv  !< Thermodynamic variables
+  type(ocean_grid_type),            intent(in)    :: G   !< Ocean grid structure
+  type(verticalGrid_type),          intent(in)    :: GV  !< Vertical grid structure
+  type(unit_scale_type),            intent(in)    :: US  !< A dimensional unit scaling type
+  type(PressureForce_FV_CS),        intent(in)    :: CS  !< Finite volume PGF control structure
+  type(ALE_CS),                     pointer       :: ALE_CSp !< ALE control structure
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  ! Local variables
+  logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
+  logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
+
+  if (.not.CS%initialized) call MOM_error(FATAL, &
+       "MOM_PressureForce_FV_nonBouss: Module must be initialized before it is used.")
+
+  if (CS%use_stanley_pgf) call MOM_error(FATAL, &
+       "MOM_PressureForce_FV_nonBouss: The Stanley parameterization is not yet "//&
+       "implemented in non-Boussinesq mode.")
+
+  use_EOS = associated(tv%eqn_of_state)
+  use_ALE = .false.
+  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+
+  if (use_EOS .and. use_ALE) then
+    if ( CS%Recon_Scheme == 2 ) then
+      call MOM_error(FATAL, "PressureForce_FV_nonBouss: "//&
+                     "int_spec_vol_dp_generic_ppm does not exist yet.")
+    endif
+  endif
+
+  ! Calculate and add tidal geopotential height anomaly to interface height.
+  if (CS%tides) then
+    if ((CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq)) then
+      call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
+    endif
+  endif
+
+end subroutine PressureForce_FV_nonBouss_pre
+
+!> The diagnostics PressureForce_FV_nonBouss posts, done after it.  Every field posted here was
+!! computed by PressureForce_FV_nonBouss.
+subroutine PressureForce_FV_nonBouss_post(G, GV, CS, ADp, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
+                                          MassWt_u, MassWt_v)
+  type(ocean_grid_type),                      intent(in) :: G   !< Ocean grid structure
+  type(verticalGrid_type),                    intent(in) :: GV  !< Vertical grid structure
+  type(PressureForce_FV_CS),                  intent(in) :: CS  !< Finite volume PGF control structure
+  type(accel_diag_ptrs),                      pointer    :: ADp !< Acceleration diagnostic pointers
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
+                   !! as copied by PressureForce_FV_nonBouss where it used to be posted.
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing, used for recovering
+                   !! old answers only [Z ~> m].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    MassWt_u       !< The fractional mass weighting at a u-point [nondim].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(in) :: &
+    MassWt_v       !< The fractional mass weighting at a v-point [nondim].
+
+  if (CS%id_MassWt_u>0) call post_data(CS%id_MassWt_u, MassWt_u, CS%diag)
+  if (CS%id_MassWt_v>0) call post_data(CS%id_MassWt_v, MassWt_v, CS%diag)
+
+  ! Diagnostics for tidal forcing and SAL height anomaly
+  if (CS%id_e_tide>0) then
+    call post_data(CS%id_e_tide, e_sal_and_tide, CS%diag)
+  endif
+  if (CS%id_e_sal>0) call post_data(CS%id_e_sal, e_sal, CS%diag)
+  if (CS%id_e_tidal_eq>0) call post_data(CS%id_e_tidal_eq, e_tidal_eq, CS%diag)
+  if (CS%id_e_tidal_sal>0) call post_data(CS%id_e_tidal_sal, e_tidal_sal, CS%diag)
+
+  ! Diagnostics for tidal forcing and SAL horizontal gradients
+  if (CS%calculate_SAL .and. (associated(ADp%sal_u) .or. associated(ADp%sal_v))) then
+    if (CS%id_sal_u>0) call post_data(CS%id_sal_u, ADp%sal_u, CS%diag)
+    if (CS%id_sal_v>0) call post_data(CS%id_sal_v, ADp%sal_v, CS%diag)
+  endif
+
+  if (CS%tides .and. (associated(ADp%tides_u) .or. associated(ADp%tides_v))) then
     if (CS%id_tides_u>0) call post_data(CS%id_tides_u, ADp%tides_u, CS%diag)
     if (CS%id_tides_v>0) call post_data(CS%id_tides_v, ADp%tides_v, CS%diag)
   endif
-end subroutine PressureForce_FV_nonBouss
+
+end subroutine PressureForce_FV_nonBouss_post
 
 !> \brief Boussinesq analytically-integrated finite volume form of pressure gradient
 !!
@@ -956,7 +1039,9 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pbce, eta)
+subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
+                                  e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
+                                  rho_pgf, rho_stanley_pgf, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -969,6 +1054,28 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
                                                          !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)    :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources
+                   !! [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)    :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(out)   :: &
+    e_sal_diag     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
+                   !! copied where it is posted as a diagnostic, before any later change to it.
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out)   :: &
+    MassWt_u       !< The fractional mass weighting at a u-point [nondim].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out)   :: &
+    MassWt_v       !< The fractional mass weighting at a v-point [nondim].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
+    p_stanley      !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
+    rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+                             !! in Stanley parameterization.
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
                                                          !! anomaly in each layer due to eta anomalies
                                                          !! [L2 T-2 H-1 ~> m s-2].
@@ -978,12 +1085,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: e ! Interface height in depth units [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G))  :: &
-    e_sal_and_tide, & ! The summation of self-attraction and loading and tidal forcing [Z ~> m].
-    e_sal, &      ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-    e_tidal_eq,  & ! The bottom geopotential anomaly due to tidal forces from astronomical sources
-                  ! [Z ~> m].
-    e_tidal_sal, & ! The bottom geopotential anomaly due to harmonic self-attraction and loading
-                  ! specific to tides [Z ~> m].
     Z_0p, &       ! The height at which the pressure used in the equation of state is 0 [Z ~> m]
     SSH, &      ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
@@ -1060,19 +1161,10 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
                 ! of salinity within each layer [S ~> ppt].
     T_t, T_b    ! Top and bottom edge values for linear reconstructions
                 ! of temperature within each layer [C ~> degC].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
-    MassWt_u    ! The fractional mass weighting at a u-point [nondim].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
-    MassWt_v    ! The fractional mass weighting at a v-point [nondim].
   real, dimension(SZI_(G),SZJ_(G)) :: &
     T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
     S_top, &    ! Salinity of top layer used with correction_intxpa [S ~> ppt]
     rho_top     ! Density anomaly of top layer used in calculating intx_pa_cor and inty_pa_cor
-  real, dimension(SZI_(G),SZJ_(G),SZK_(G)) :: &
-    rho_pgf, rho_stanley_pgf ! Density [R ~> kg m-3] from EOS with and without SGS T variance
-                             ! in Stanley parameterization.
-  real, dimension(SZI_(G),SZJ_(G),SZK_(G)) :: &
-    p_stanley   ! Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
   real :: zeros(SZI_(G))     ! An array of zero values that can be used as an argument [various]
   real :: rho_in_situ(SZI_(G),SZJ_(G)) ! The in situ density [R ~> kg m-3].
   real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
@@ -1130,9 +1222,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
 
   ! TODO: This would be done outside of the function!
 
-  if (.not.CS%initialized) call MOM_error(FATAL, &
-       "MOM_PressureForce_FV_Bouss: Module must be initialized before it is used.")
-
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv%eqn_of_state)
   use_ALE = .false.
@@ -1177,17 +1266,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   if (CS%calculate_SAL .and. CS%tides_answer_date<=20250131) then
     !$omp target update from(e(:,:,nz+1))
 
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1
-        SSH(i,j) = min(-G%bathyT(i,j) - G%meanSL(i,j), 0.0)
-      enddo
-      do k=1,nz ; do i=Isq,Ieq+1
-        SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
-      enddo ; enddo
-    enddo
-    call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
-
     if (CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -1203,15 +1281,11 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
     !$omp target update from(e(:,:,nz+1))
 
     if (CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
-      call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
      !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         e(i,j,nz+1) = e(i,j,nz+1) - (e_tidal_eq(i,j) + e_tidal_sal(i,j))
       enddo ; enddo
     else  ! answers_date before 20230701
-      if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
-      call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
-                                     G, US, CS%tides_CSp)
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         e(i,j,nz+1) = e(i,j,nz+1) - e_sal_and_tide(i,j)
@@ -1427,7 +1501,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
 
   ! Calculate and add tidal geopotential anomaly to interface height (new answers)
   if (CS%tides .and. CS%tides_answer_date>20250131) then
-    call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
     if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -2030,29 +2103,19 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         p_stanley(i,j,k) = p_stanley(i,j,k-1) + 0.5*(h(i,j,k-1) + h(i,j,k)) * H_to_RL2_T2
       enddo ; enddo ; enddo
     endif
-    if (CS%id_p_stanley>0) call post_data(CS%id_p_stanley, p_stanley, CS%diag)
     if (CS%id_rho_pgf>0) then
       do k=1,nz ; do j=js,je
         call calculate_density(tv%T(:,j,k), tv%S(:,j,k), p_stanley(:,j,k), zeros, &
                                zeros, zeros, rho_pgf(:,j,k), tv%eqn_of_state, EOSdom_h)
       enddo ; enddo
-      call post_data(CS%id_rho_pgf, rho_pgf, CS%diag)
     endif
     if (CS%id_rho_stanley_pgf>0) then
       do k=1,nz ; do j=js,je
         call calculate_density(tv%T(:,j,k), tv%S(:,j,k), p_stanley(:,j,k), tv%varT(:,j,k), &
                                zeros, zeros, rho_stanley_pgf(:,j,k), tv%eqn_of_state, EOSdom_h)
       enddo ; enddo
-      call post_data(CS%id_rho_stanley_pgf, rho_stanley_pgf, CS%diag)
     endif
   endif
-
-  if (CS%id_MassWt_u>0) call post_data(CS%id_MassWt_u, MassWt_u, CS%diag)
-  if (CS%id_MassWt_v>0) call post_data(CS%id_MassWt_v, MassWt_v, CS%diag)
-
-  if (CS%id_rho_pgf>0) call post_data(CS%id_rho_pgf, rho_pgf, CS%diag)
-  if (CS%id_rho_stanley_pgf>0) call post_data(CS%id_rho_stanley_pgf, rho_stanley_pgf, CS%diag)
-  if (CS%id_p_stanley>0) call post_data(CS%id_p_stanley, p_stanley, CS%diag)
 
   ! Diagnostics for tidal forcing and SAL height anomaly
   if (CS%id_e_tide>0) then
@@ -2061,11 +2124,8 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
     if (CS%tides_answer_date>20230630) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e_sal_and_tide(i,j) = e_sal(i,j) + e_tidal_eq(i,j) + e_tidal_sal(i,j)
     enddo ; enddo ; endif
-    call post_data(CS%id_e_tide, e_sal_and_tide, CS%diag)
   endif
-  if (CS%id_e_sal>0) call post_data(CS%id_e_sal, e_sal, CS%diag)
-  if (CS%id_e_tidal_eq>0) call post_data(CS%id_e_tidal_eq, e_tidal_eq, CS%diag)
-  if (CS%id_e_tidal_sal>0) call post_data(CS%id_e_tidal_sal, e_tidal_sal, CS%diag)
+  if (CS%id_e_sal>0) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
   if (CS%calculate_SAL .and. ((associated(ADp%sal_u) .or. associated(ADp%sal_v)))) then
@@ -2091,8 +2151,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
           (2.0 * inty_dpa(i,J,k) * GV%Z_to_H / ((h(i,j,k) + h(i,j+1,k)) + h_neglect) + GxRho_ref)
       enddo ; enddo ; enddo ; endif
     endif
-    if (CS%id_sal_u>0) call post_data(CS%id_sal_u, ADp%sal_u, CS%diag)
-    if (CS%id_sal_v>0) call post_data(CS%id_sal_v, ADp%sal_v, CS%diag)
   endif
 
   if (CS%tides .and. ((associated(ADp%tides_u) .or. associated(ADp%tides_v)))) then
@@ -2115,10 +2173,139 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
           (2.0 * inty_dpa(i,J,k) * GV%Z_to_H / ((h(i,j,k) + h(i,j+1,k)) + h_neglect) + GxRho_ref)
       enddo ; enddo ; enddo ; endif
     endif
+  endif
+end subroutine PressureForce_FV_Bouss
+
+!> The Fortran-only work PressureForce_FV_Bouss needs done before it: checks that the module is
+!! initialized, and finds the self-attraction and loading (old answers only) and tidal geopotential
+!! anomalies that do not depend on what PressureForce_FV_Bouss computes.
+subroutine PressureForce_FV_Bouss_pre(h, G, GV, US, CS, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide)
+  type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure
+  type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure
+  type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in)    :: h   !< Layer thickness [H ~> m]
+  type(PressureForce_FV_CS),                 intent(in)    :: CS  !< Finite volume PGF control structure
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources
+                   !! [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
+  ! Local variables
+  real, dimension(SZI_(G),SZJ_(G))  :: &
+    SSH         ! Sea surfae height anomaly for self-attraction and loading. Used if
+                ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
+  integer :: Isq, Ieq, Jsq, Jeq, nz
+  integer :: i, j, k
+
+  nz = GV%ke
+  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+
+  if (.not.CS%initialized) call MOM_error(FATAL, &
+       "MOM_PressureForce_FV_Bouss: Module must be initialized before it is used.")
+
+  ! Calculate and add SAL geopotential anomaly to interface height (old answers)
+  if (CS%calculate_SAL .and. CS%tides_answer_date<=20250131) then
+    !$OMP parallel do default(shared)
+    do j=Jsq,Jeq+1
+      do i=Isq,Ieq+1
+        SSH(i,j) = min(-G%bathyT(i,j) - G%meanSL(i,j), 0.0)
+      enddo
+      do k=1,nz ; do i=Isq,Ieq+1
+        SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
+      enddo ; enddo
+    enddo
+    call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+  endif
+
+  ! Calculate and add tidal geopotential anomaly to interface height (old answers)
+  if (CS%tides .and. CS%tides_answer_date<=20250131) then
+    if (CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
+      call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
+    else  ! answers_date before 20230701
+      if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
+      call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
+                                     G, US, CS%tides_CSp)
+    endif
+  endif
+
+  ! Calculate and add tidal geopotential anomaly to interface height (new answers)
+  if (CS%tides .and. CS%tides_answer_date>20250131) then
+    call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
+  endif
+
+end subroutine PressureForce_FV_Bouss_pre
+
+!> The diagnostics PressureForce_FV_Bouss posts, done after it.  Every field posted here was
+!! computed by PressureForce_FV_Bouss or PressureForce_FV_Bouss_pre.
+subroutine PressureForce_FV_Bouss_post(G, GV, CS, ADp, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
+                                       MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf)
+  type(ocean_grid_type),                      intent(in) :: G   !< Ocean grid structure
+  type(verticalGrid_type),                    intent(in) :: GV  !< Vertical grid structure
+  type(PressureForce_FV_CS),                  intent(in) :: CS  !< Finite volume PGF control structure
+  type(accel_diag_ptrs),                      pointer    :: ADp !< Acceleration diagnostic pointers
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
+                   !! as copied by PressureForce_FV_Bouss where it used to be posted.
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources
+                   !! [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    MassWt_u       !< The fractional mass weighting at a u-point [nondim].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(in) :: &
+    MassWt_v       !< The fractional mass weighting at a v-point [nondim].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(in) :: &
+    p_stanley      !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(in) :: &
+    rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+                             !! in Stanley parameterization.
+
+  if (CS%use_stanley_pgf) then
+    if (CS%id_p_stanley>0) call post_data(CS%id_p_stanley, p_stanley, CS%diag)
+    if (CS%id_rho_pgf>0) then
+      call post_data(CS%id_rho_pgf, rho_pgf, CS%diag)
+    endif
+    if (CS%id_rho_stanley_pgf>0) then
+      call post_data(CS%id_rho_stanley_pgf, rho_stanley_pgf, CS%diag)
+    endif
+  endif
+
+  if (CS%id_MassWt_u>0) call post_data(CS%id_MassWt_u, MassWt_u, CS%diag)
+  if (CS%id_MassWt_v>0) call post_data(CS%id_MassWt_v, MassWt_v, CS%diag)
+
+  if (CS%id_rho_pgf>0) call post_data(CS%id_rho_pgf, rho_pgf, CS%diag)
+  if (CS%id_rho_stanley_pgf>0) call post_data(CS%id_rho_stanley_pgf, rho_stanley_pgf, CS%diag)
+  if (CS%id_p_stanley>0) call post_data(CS%id_p_stanley, p_stanley, CS%diag)
+
+  ! Diagnostics for tidal forcing and SAL height anomaly
+  if (CS%id_e_tide>0) then
+    call post_data(CS%id_e_tide, e_sal_and_tide, CS%diag)
+  endif
+  if (CS%id_e_sal>0) call post_data(CS%id_e_sal, e_sal, CS%diag)
+  if (CS%id_e_tidal_eq>0) call post_data(CS%id_e_tidal_eq, e_tidal_eq, CS%diag)
+  if (CS%id_e_tidal_sal>0) call post_data(CS%id_e_tidal_sal, e_tidal_sal, CS%diag)
+
+  ! Diagnostics for tidal forcing and SAL horizontal gradients
+  if (CS%calculate_SAL .and. ((associated(ADp%sal_u) .or. associated(ADp%sal_v)))) then
+    if (CS%id_sal_u>0) call post_data(CS%id_sal_u, ADp%sal_u, CS%diag)
+    if (CS%id_sal_v>0) call post_data(CS%id_sal_v, ADp%sal_v, CS%diag)
+  endif
+
+  if (CS%tides .and. ((associated(ADp%tides_u) .or. associated(ADp%tides_v)))) then
     if (CS%id_tides_u>0) call post_data(CS%id_tides_u, ADp%tides_u, CS%diag)
     if (CS%id_tides_v>0) call post_data(CS%id_tides_v, ADp%tides_v, CS%diag)
   endif
-end subroutine PressureForce_FV_Bouss
+
+end subroutine PressureForce_FV_Bouss_post
 
 !> Initializes the finite volume pressure gradient control structure
 subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL_CSp, tides_CSp)
