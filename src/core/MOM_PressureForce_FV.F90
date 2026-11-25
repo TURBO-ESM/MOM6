@@ -32,7 +32,8 @@ implicit none ; private
 #include <MOM_memory.h>
 
 public PressureForce_FV_init
-public PressureForce_FV_Bouss, PressureForce_FV_nonBouss
+public PressureForce_FV_Bouss_a, PressureForce_FV_Bouss_mid, PressureForce_FV_Bouss_b
+public PressureForce_FV_nonBouss_a, PressureForce_FV_nonBouss_mid, PressureForce_FV_nonBouss_b
 public PressureForce_FV_Bouss_pre, PressureForce_FV_Bouss_post
 public PressureForce_FV_nonBouss_pre, PressureForce_FV_nonBouss_post
 
@@ -134,32 +135,22 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
-                                     e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, &
-                                     T_t, T_b, S_t, S_b, pbce, eta)
+!!
+!! This is the first stage, through the interface geopotential anomalies and the sea surface height
+!! or bottom pressure used for self-attraction and loading.  PressureForce_FV_nonBouss_mid and then
+!! PressureForce_FV_nonBouss_b complete it.
+subroutine PressureForce_FV_nonBouss_a(h, tv, G, GV, US, CS, ALE_CSp, p_atm, MassWt_u, MassWt_v, T_t, T_b, &
+                                       S_t, S_b, p, T_tmp, S_tmp, dza, intp_dza, intx_dza, inty_dza, za, SSH, &
+                                       pbot)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> kg m-2]
   type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
   type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
-  type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
                                                            !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
-    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
-    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
-                   !! specific to tides [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
-    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing, used for recovering
-                   !! old answers only [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
-    e_sal_diag     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
-                   !! copied where it is posted as a diagnostic, before any later change to it.
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
     MassWt_u       !< The fractional mass weighting at a u-point [nondim].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: &
@@ -170,91 +161,40 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
     T_t, T_b       !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
-                                                           !! anomaly in each layer due to eta anomalies
-                                                           !! [L2 T-2 H-1 ~> m4 s-2 kg-1].
-  real, dimension(SZI_(G),SZJ_(G)),          optional, intent(out) :: eta !< The total column mass used to
-                                                           !! calculate PFu and PFv [H ~> kg m-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(out) :: &
+    p              !< Interface pressure [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target, intent(out) :: &
+    T_tmp, &       !< Temporary array of temperatures where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [C ~> degC].
+    S_tmp          !< Temporary array of salinities where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    dza            !< The change in geopotential anomaly between the top and bottom
+                   !! of a layer [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    intp_dza       !< The vertical integral in depth of the pressure anomaly less
+                   !! the pressure anomaly at the top of the layer [R L4 T-4 ~> Pa m2 s-2].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    intx_dza       !< The change in intx_za through a layer [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: &
+    inty_dza       !< The change in inty_za through a layer [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(out) :: &
+    za             !< The geopotential anomaly (i.e. g*e + alpha_0*pressure) at the
+                   !! interfaces [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    SSH            !< Sea surfae height anomaly for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    pbot           !< Total bottom pressure for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
   ! Local variables
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: p ! Interface pressure [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target :: &
-    T_tmp, &    ! Temporary array of temperatures where layers that are lighter
-                ! than the mixed layer have the mixed layer's properties [C ~> degC].
-    S_tmp       ! Temporary array of salinities where layers that are lighter
-                ! than the mixed layer have the mixed layer's properties [S ~> ppt].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
-    dza, &      ! The change in geopotential anomaly between the top and bottom
-                ! of a layer [L2 T-2 ~> m2 s-2].
-    intp_dza    ! The vertical integral in depth of the pressure anomaly less
-                ! the pressure anomaly at the top of the layer [R L4 T-4 ~> Pa m2 s-2].
   real, dimension(SZI_(G),SZJ_(G))  :: &
-    dp, &       ! The (positive) change in pressure across a layer [R L2 T-2 ~> Pa].
-    SSH, &      ! Sea surfae height anomaly for self-attraction and loading. Used if
-                ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
-    pbot, &     ! Total bottom pressure for self-attraction and loading. Used if
-                ! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
-    e_sal, &    ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-    dM          ! The barotropic adjustment to the Montgomery potential to
-                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: &
-    za          ! The geopotential anomaly (i.e. g*e + alpha_0*pressure) at the
-                ! interfaces [L2 T-2 ~> m2 s-2].
+    dp          ! The (positive) change in pressure across a layer [R L2 T-2 ~> Pa].
 
   real, dimension(SZI_(G)) :: Rho_cv_BL !  The coordinate potential density in the deepest variable
                 ! density near-surface layer [R ~> kg m-3].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)+1) :: &
-    intx_za     ! The zonal integral of the geopotential anomaly along the
-                ! interfaces, divided by the grid spacing [L2 T-2 ~> m2 s-2].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
-    intx_dza    ! The change in intx_za through a layer [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)+1) :: &
-    inty_za     ! The meridional integral of the geopotential anomaly along the
-                ! interfaces, divided by the grid spacing [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
-    inty_dza    ! The change in inty_za through a layer [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJ_(G)) :: &
-    T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
-    S_top       ! Salinity of top layer used with correction_intxpa [S ~> ppt]
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    intx_za_cor ! Correction for curvature in intx_za [L2 T-2 ~> m2 s-2]
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    inty_za_cor ! Correction for curvature in inty_za [L2 T-2 ~> m2 s-2]
-
-  ! These variables are used with reset_intxpa_integral.  The values are taken from different
-  ! interfaces as a function of position.
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    T_int_W, T_int_E, & ! Temperatures on the reference interface to the east and west of a u-point [C ~> degC]
-    S_int_W, S_int_E, & ! Salinities on the reference interface to the east and west of a u-point [S ~> ppt]
-    p_int_W, p_int_E, & ! Pressures on the reference interface to the east and west of a u-point [R L2 T-2 ~> Pa]
-    intx_za_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
-                        ! from the value that would be obtained from assuming that pressure varies
-                        ! linearly with depth along that interface [R L2 T-2 ~> Pa].
-    dp_int_x, &         ! The change in x in pressure along the reference interface [R L2 T-2 ~> Pa]
-    intx_za_cor_ri      ! The correction to intx_za based on the reference interface calculations [L2 T-2 ~> m2 s-2]
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    T_int_S, T_int_N, & ! Temperatures on the reference interface to the north and south of a v-point [C ~> degC]
-    S_int_S, S_int_N, & ! Salinities on the reference interface to the north and south of a v-point [S ~> ppt]
-    p_int_S, p_int_N, & ! Pressures on the reference interface to the north and south of a v-point [R L2 T-2 ~> Pa]
-    inty_za_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
-                        ! from the value that would be obtained from assuming that pressure varies
-                        ! linearly with depth along that interface [L2 T-2 ~> m2 s-2].
-    dp_int_y, &         ! The change in y in geopotenial height along the reference interface [R L2 T-2 ~> Pa]
-    inty_za_cor_ri      ! The correction to inty_za based on the reference interface calculations [L2 T-2 ~> m2 s-2]
-  logical, dimension(SZIB_(G),SZJ_(G)) :: &
-    seek_x_cor          ! If true, try to find a u-point interface that would provide a better estimate
-                        ! of the curvature terms in the intx_pa.
-  logical, dimension(SZI_(G),SZJB_(G)) :: &
-    seek_y_cor          ! If true, try to find a v-point interface that would provide a better estimate
-                        ! of the curvature terms in the inty_pa.
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    delta_p_x           ! If using flattest interface for reset integral, store x interface
-                        ! differences [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    delta_p_y           ! If using flattest interface for reset integral, store y interface
-                        ! differences [R L2 T-2 ~> Pa]
   real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
                              ! density, [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
-  real :: dp_sfc             ! The change in surface pressure between adjacent cells [R L2 T-2 ~> Pa]
 
   real :: dp_neglect         ! A thickness that is so small it is usually lost
                              ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
@@ -265,30 +205,19 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
-  logical :: do_more_k       ! If true, there are still points where a flatter interface remains to be found.
   type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
 
   real :: alpha_ref     ! A reference specific volume [R-1 ~> m3 kg-1] that is used
                         ! to reduce the impact of truncation errors.
-  real :: rho_in_situ(SZI_(G)) ! The in situ density [R ~> kg m-3].
-  real :: Pa_to_H       ! A factor to convert from Pa to the thickness units (H)
-                        ! [H T2 R-1 L-2 ~> m Pa-1 or kg m-2 Pa-1].
   real :: H_to_RL2_T2   ! A factor to convert from thickness units (H) to pressure
                         ! units [R L2 T-2 H-1 ~> Pa m-1 or Pa m2 kg-1].
-  real :: T5(5)         ! Temperatures and salinities at five quadrature points [C ~> degC]
-  real :: S5(5)         ! Salinities at five quadrature points [S ~> ppt]
-  real :: p5(5)         ! Pressures at five quadrature points for use with the equation of state [R L2 T-2 ~> Pa]
-  real :: SpV5(5)       ! Specific volume anomalies at five quadrature points [R-1 ~> m3 kg-1]
-  real :: wt_R          ! A weighting factor [nondim]
 
   !  real :: oneatm       ! 1 standard atmosphere of pressure in [R L2 T-2 ~> Pa]
-  real, parameter :: C1_6 = 1.0/6.0  ! [nondim]
-  real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
   integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
   integer, dimension(2) :: EOSdom ! The i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_u ! The i-computational domain for the equation of state at u-velocity points
   integer, dimension(2) :: EOSdom_v ! The i-computational domain for the equation of state at v-velocity points
-  integer :: i, j, k, m
+  integer :: i, j, k
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   nkmb=GV%nk_rho_varies
@@ -438,7 +367,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = p(i,j,nz+1)
       enddo ; enddo
-      call calc_SAL(pbot, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -446,9 +374,229 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
+    endif
+  endif
+
+end subroutine PressureForce_FV_nonBouss_a
+
+!> The Fortran-only work between PressureForce_FV_nonBouss_a and PressureForce_FV_nonBouss_b: the
+!! self-attraction and loading geopotential anomaly from the sea surface height or bottom pressure
+!! that PressureForce_FV_nonBouss_a found, and the tidal geopotential anomalies of the older answers.
+subroutine PressureForce_FV_nonBouss_mid(G, GV, US, CS, SSH, pbot, e_sal, e_sal_and_tide, e_tidal_eq, &
+                                         e_tidal_sal)
+  type(ocean_grid_type),            intent(in)    :: G   !< Ocean grid structure
+  type(verticalGrid_type),          intent(in)    :: GV  !< Vertical grid structure
+  type(unit_scale_type),            intent(in)    :: US  !< A dimensional unit scaling type
+  type(PressureForce_FV_CS),        intent(in)    :: CS  !< Finite volume PGF control structure
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    SSH            !< Sea surfae height anomaly for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    pbot           !< Total bottom pressure for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing, used for recovering
+                   !! old answers only [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+
+  ! Calculate and add self-attraction and loading (SAL) geopotential height anomaly to interface height.
+  if (CS%calculate_SAL) then
+    if (CS%sal_use_bpa) then
+      call calc_SAL(pbot, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+    else
       call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
     endif
+  endif
 
+  ! Calculate and add tidal geopotential height anomaly to interface height.
+  if (CS%tides) then
+    if (.not.((CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq))) then
+      ! This block recreates older answers with tides.
+      if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
+      call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
+                                     G, US, CS%tides_CSp)
+    endif
+  endif
+
+end subroutine PressureForce_FV_nonBouss_mid
+
+!> The second stage of PressureForce_FV_nonBouss_a, after PressureForce_FV_nonBouss_mid: adds the
+!! self-attraction and loading and tidal geopotential anomalies, then finds the pressure gradient
+!! accelerations, pbce, eta and the tidal and self-attraction and loading diagnostics.
+subroutine PressureForce_FV_nonBouss_b(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
+                                       e_tidal_sal, e_sal_and_tide, e_sal_diag, T_t, T_b, S_t, S_b, p, T_tmp, &
+                                       S_tmp, dza, intp_dza, intx_dza, inty_dza, za, e_sal, pbce, eta)
+  type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
+  type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
+  type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> kg m-2]
+  type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
+  type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
+  type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
+  type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
+  real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
+                                                           !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing, used for recovering
+                   !! old answers only [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
+    e_sal_diag     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
+                   !! copied where it is posted as a diagnostic, before any later change to it.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(in) :: &
+    p              !< Interface pressure [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target, intent(inout) :: &
+    T_tmp, &       !< Temporary array of temperatures where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [C ~> degC].
+    S_tmp          !< Temporary array of salinities where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    dza            !< The change in geopotential anomaly between the top and bottom
+                   !! of a layer [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    intp_dza       !< The vertical integral in depth of the pressure anomaly less
+                   !! the pressure anomaly at the top of the layer [R L4 T-4 ~> Pa m2 s-2].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    intx_dza       !< The change in intx_za through a layer [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(in) :: &
+    inty_dza       !< The change in inty_za through a layer [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(inout) :: &
+    za             !< The geopotential anomaly (i.e. g*e + alpha_0*pressure) at the
+                   !! interfaces [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
+                                                           !! anomaly in each layer due to eta anomalies
+                                                           !! [L2 T-2 H-1 ~> m4 s-2 kg-1].
+  real, dimension(SZI_(G),SZJ_(G)),          optional, intent(out) :: eta !< The total column mass used to
+                                                           !! calculate PFu and PFv [H ~> kg m-2].
+  ! Local variables
+  real, dimension(SZI_(G),SZJ_(G))  :: &
+    dp, &       ! The (positive) change in pressure across a layer [R L2 T-2 ~> Pa].
+    dM          ! The barotropic adjustment to the Montgomery potential to
+                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
+
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)+1) :: &
+    intx_za     ! The zonal integral of the geopotential anomaly along the
+                ! interfaces, divided by the grid spacing [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)+1) :: &
+    inty_za     ! The meridional integral of the geopotential anomaly along the
+                ! interfaces, divided by the grid spacing [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G)) :: &
+    T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
+    S_top       ! Salinity of top layer used with correction_intxpa [S ~> ppt]
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    intx_za_cor ! Correction for curvature in intx_za [L2 T-2 ~> m2 s-2]
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    inty_za_cor ! Correction for curvature in inty_za [L2 T-2 ~> m2 s-2]
+
+  ! These variables are used with reset_intxpa_integral.  The values are taken from different
+  ! interfaces as a function of position.
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    T_int_W, T_int_E, & ! Temperatures on the reference interface to the east and west of a u-point [C ~> degC]
+    S_int_W, S_int_E, & ! Salinities on the reference interface to the east and west of a u-point [S ~> ppt]
+    p_int_W, p_int_E, & ! Pressures on the reference interface to the east and west of a u-point [R L2 T-2 ~> Pa]
+    intx_za_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
+                        ! from the value that would be obtained from assuming that pressure varies
+                        ! linearly with depth along that interface [R L2 T-2 ~> Pa].
+    dp_int_x, &         ! The change in x in pressure along the reference interface [R L2 T-2 ~> Pa]
+    intx_za_cor_ri      ! The correction to intx_za based on the reference interface calculations [L2 T-2 ~> m2 s-2]
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    T_int_S, T_int_N, & ! Temperatures on the reference interface to the north and south of a v-point [C ~> degC]
+    S_int_S, S_int_N, & ! Salinities on the reference interface to the north and south of a v-point [S ~> ppt]
+    p_int_S, p_int_N, & ! Pressures on the reference interface to the north and south of a v-point [R L2 T-2 ~> Pa]
+    inty_za_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
+                        ! from the value that would be obtained from assuming that pressure varies
+                        ! linearly with depth along that interface [L2 T-2 ~> m2 s-2].
+    dp_int_y, &         ! The change in y in geopotenial height along the reference interface [R L2 T-2 ~> Pa]
+    inty_za_cor_ri      ! The correction to inty_za based on the reference interface calculations [L2 T-2 ~> m2 s-2]
+  logical, dimension(SZIB_(G),SZJ_(G)) :: &
+    seek_x_cor          ! If true, try to find a u-point interface that would provide a better estimate
+                        ! of the curvature terms in the intx_pa.
+  logical, dimension(SZI_(G),SZJB_(G)) :: &
+    seek_y_cor          ! If true, try to find a v-point interface that would provide a better estimate
+                        ! of the curvature terms in the inty_pa.
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    delta_p_x           ! If using flattest interface for reset integral, store x interface
+                        ! differences [R L2 T-2 ~> Pa]
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    delta_p_y           ! If using flattest interface for reset integral, store y interface
+                        ! differences [R L2 T-2 ~> Pa]
+  real :: dp_sfc             ! The change in surface pressure between adjacent cells [R L2 T-2 ~> Pa]
+
+  real :: dp_neglect         ! A thickness that is so small it is usually lost
+                             ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
+  logical :: use_p_atm       ! If true, use the atmospheric pressure.
+  logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
+  logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
+  logical :: do_more_k       ! If true, there are still points where a flatter interface remains to be found.
+  type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
+
+  real :: alpha_ref     ! A reference specific volume [R-1 ~> m3 kg-1] that is used
+                        ! to reduce the impact of truncation errors.
+  real :: rho_in_situ(SZI_(G)) ! The in situ density [R ~> kg m-3].
+  real :: Pa_to_H       ! A factor to convert from Pa to the thickness units (H)
+                        ! [H T2 R-1 L-2 ~> m Pa-1 or kg m-2 Pa-1].
+  real :: H_to_RL2_T2   ! A factor to convert from thickness units (H) to pressure
+                        ! units [R L2 T-2 H-1 ~> Pa m-1 or Pa m2 kg-1].
+  real :: T5(5)         ! Temperatures and salinities at five quadrature points [C ~> degC]
+  real :: S5(5)         ! Salinities at five quadrature points [S ~> ppt]
+  real :: p5(5)         ! Pressures at five quadrature points for use with the equation of state [R L2 T-2 ~> Pa]
+  real :: SpV5(5)       ! Specific volume anomalies at five quadrature points [R-1 ~> m3 kg-1]
+  real :: wt_R          ! A weighting factor [nondim]
+
+  !  real :: oneatm       ! 1 standard atmosphere of pressure in [R L2 T-2 ~> Pa]
+  real, parameter :: C1_6 = 1.0/6.0  ! [nondim]
+  real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
+  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
+  integer, dimension(2) :: EOSdom ! The i-computational domain for the equation of state
+  integer :: i, j, k, m
+
+  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
+  nkmb=GV%nk_rho_varies
+  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
+
+  use_p_atm = associated(p_atm)
+  use_EOS = associated(tv%eqn_of_state)
+  use_ALE = .false.
+  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+
+  H_to_RL2_T2 = GV%g_Earth*GV%H_to_RZ
+  dp_neglect = GV%g_Earth*GV%H_to_RZ * GV%H_subroundoff
+  alpha_ref = 1.0 / CS%rho_ref
+
+  ! T_tmp and S_tmp were filled by PressureForce_FV_nonBouss_a when there is a bulk mixed layer.
+  if (use_EOS) then
+    if (nkmb>0) then
+      tv_tmp%T => T_tmp ; tv_tmp%S => S_tmp
+      tv_tmp%eqn_of_state => tv%eqn_of_state
+    else
+      tv_tmp%T => tv%T ; tv_tmp%S => tv%S
+      tv_tmp%eqn_of_state => tv%eqn_of_state
+    endif
+  endif
+
+  ! Calculate and add self-attraction and loading (SAL) geopotential height anomaly to interface height.
+  if (CS%calculate_SAL) then
     ! This gives new answers after the change of separating SAL from tidal forcing module.
     if ((CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq) .or. (.not.CS%tides)) then
       !$OMP parallel do default(shared)
@@ -466,9 +614,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
         za(i,j,1) = za(i,j,1) - GV%g_Earth * (e_tidal_eq(i,j) + e_tidal_sal(i,j))
       enddo ; enddo
     else  ! This block recreates older answers with tides.
-      if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
-      call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
-                                     G, US, CS%tides_CSp)
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         za(i,j,1) = za(i,j,1) - GV%g_Earth * e_sal_and_tide(i,j)
@@ -930,7 +1075,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
       ADp%tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * GV%g_Earth * G%IdyCv(i,J)
     enddo ; enddo ; enddo ; endif
   endif
-end subroutine PressureForce_FV_nonBouss
+end subroutine PressureForce_FV_nonBouss_b
 
 !> The Fortran-only work PressureForce_FV_nonBouss needs done before it: checks that the module is
 !! initialized and that the configuration is supported, the tidal geopotential anomalies, and the
@@ -1054,19 +1199,20 @@ end subroutine PressureForce_FV_nonBouss_post
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
-                                  e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
-                                  rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
+!!
+!! This is the first stage, through the interface pressure anomalies and the sea surface height or
+!! bottom pressure used for self-attraction and loading.  PressureForce_FV_Bouss_mid and then
+!! PressureForce_FV_Bouss_b complete it.
+subroutine PressureForce_FV_Bouss_a(h, tv, G, GV, US, CS, ALE_CSp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, &
+                                    e_sal_and_tide, MassWt_u, MassWt_v, T_t, T_b, S_t, S_b, e, pa, dpa, &
+                                    intz_dpa, intx_dpa, inty_dpa, Z_0p, T_tmp, S_tmp, SSH, pbot)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> m]
   type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
   type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
-  type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
                                                          !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
@@ -1079,150 +1225,69 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
                    !! specific to tides [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
     e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(out)   :: &
-    e_sal_diag     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
-                   !! copied where it is posted as a diagnostic, before any later change to it.
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out)   :: &
     MassWt_u       !< The fractional mass weighting at a u-point [nondim].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out)   :: &
     MassWt_v       !< The fractional mass weighting at a v-point [nondim].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
-    p_stanley      !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
-  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
-    rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
-                             !! in Stanley parameterization.
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
     S_t, S_b       !< Top and bottom edge values for linear reconstructions
                    !! of salinity within each layer [S ~> ppt].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
     T_t, T_b       !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
-                                                         !! anomaly in each layer due to eta anomalies
-                                                         !! [L2 T-2 H-1 ~> m s-2].
-  real, dimension(SZI_(G),SZJ_(G)),          optional, intent(out) :: eta !< The sea-surface height used to
-                                                         !! calculate PFu and PFv [H ~> m], with any
-                                                         !! tidal contributions.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(out) :: &
+    e              !< Interface height in depth units [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(out) :: &
+    pa             !< The pressure anomaly (i.e. pressure + g*RHO_0*e) at the
+                   !! the interface atop a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    dpa            !< The change in pressure anomaly between the top and bottom
+                   !! of a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    intz_dpa       !< The vertical integral in depth of the pressure anomaly less the
+                   !! pressure anomaly at the top of the layer [H R L2 T-2 ~> m Pa].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: &
+    intx_dpa       !< The change in intx_pa through a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: &
+    inty_dpa       !< The change in inty_pa through a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    Z_0p           !< The height at which the pressure used in the equation of state is 0 [Z ~> m]
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target, intent(out) :: &
+    T_tmp, &       !< Temporary array of temperatures where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [C ~> degC].
+    S_tmp          !< Temporary array of salinities where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    SSH            !< Sea surfae height anomaly for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    pbot           !< Total bottom pressure for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
   ! Local variables
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: e ! Interface height in depth units [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G))  :: &
-    Z_0p, &       ! The height at which the pressure used in the equation of state is 0 [Z ~> m]
-    SSH, &      ! Sea surfae height anomaly for self-attraction and loading. Used if
-                ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
-    pbot, &     ! Total bottom pressure for self-attraction and loading. Used if
-                ! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
-    dM          ! The barotropic adjustment to the Montgomery potential to
-                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
   real, dimension(SZI_(G)) :: &
     Rho_cv_BL   ! The coordinate potential density in the deepest variable
                 ! density near-surface layer [R ~> kg m-3].
   real, dimension(SZI_(G),SZJ_(G)) :: &
     dz_geo      ! The change in geopotential thickness through a layer [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: &
-    pa          ! The pressure anomaly (i.e. pressure + g*RHO_0*e) at the
-                ! the interface atop a layer [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
-    dpa, &      ! The change in pressure anomaly between the top and bottom
-                ! of a layer [R L2 T-2 ~> Pa].
-    intz_dpa    ! The vertical integral in depth of the pressure anomaly less the
-                ! pressure anomaly at the top of the layer [H R L2 T-2 ~> m Pa].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)+1) :: &
-    intx_pa     ! The zonal integral of the pressure anomaly along the interface
-                ! atop a layer, divided by the grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
-    intx_dpa    ! The change in intx_pa through a layer [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)+1) :: &
-    inty_pa     ! The meridional integral of the pressure anomaly along the
-                ! interface atop a layer, divided by the grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
-    inty_dpa    ! The change in inty_pa through a layer [R L2 T-2 ~> Pa].
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    intx_pa_cor ! Correction for curvature in intx_pa [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    inty_pa_cor ! Correction for curvature in inty_pa [R L2 T-2 ~> Pa]
 
-  ! These variables are used with reset_intxpa_integral.  The values are taken from different
-  ! interfaces as a function of position.
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    T_int_W, T_int_E, & ! Temperatures on the reference interface to the east and west of a u-point [C ~> degC]
-    S_int_W, S_int_E, & ! Salinities on the reference interface to the east and west of a u-point [S ~> ppt]
-    p_int_W, p_int_E, & ! Pressures on the reference interface to the east and west of a u-point [R L2 T-2 ~> Pa]
-    intx_pa_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
-                        ! from the value that would be obtained from assuming that pressure varies
-                        ! linearly with depth along that interface [R L2 T-2 ~> Pa].
-    dgeo_x, &           ! The change in x in geopotenial height along the reference interface [L2 T-2 ~> m2 s-2]
-    intx_pa_cor_ri      ! The correction to intx_pa based on the reference interface calculations [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    T_int_S, T_int_N, & ! Temperatures on the reference interface to the north and south of a v-point [C ~> degC]
-    S_int_S, S_int_N, & ! Salinities on the reference interface to the north and south of a v-point [S ~> ppt]
-    p_int_S, p_int_N, & ! Pressures on the reference interface to the north and south of a v-point [R L2 T-2 ~> Pa]
-    inty_pa_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
-                        ! from the value that would be obtained from assuming that pressure varies
-                        ! linearly with depth along that interface [R L2 T-2 ~> Pa].
-    dgeo_y, &           ! The change in y in geopotenial height along the reference interface [L2 T-2 ~> m2 s-2]
-    inty_pa_cor_ri      ! The correction to inty_pa based on the reference interface calculations [R L2 T-2 ~> Pa]
-  logical, dimension(SZIB_(G),SZJ_(G)) :: &
-    seek_x_cor          ! If true, try to find a u-point interface that would provide a better estimate
-                        ! of the curvature terms in the intx_pa.
-  logical, dimension(SZI_(G),SZJB_(G)) :: &
-    seek_y_cor          ! If true, try to find a v-point interface that would provide a better estimate
-                        ! of the curvature terms in the inty_pa.
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    delta_z_x           ! If using flattest interface for reset integral, store x interface differences [Z ~> m]
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    delta_z_y           ! If using flattest interface for reset integral, store y interface differences [Z ~> m]
-
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target :: &
-    T_tmp, &    ! Temporary array of temperatures where layers that are lighter
-                ! than the mixed layer have the mixed layer's properties [C ~> degC].
-    S_tmp       ! Temporary array of salinities where layers that are lighter
-                ! than the mixed layer have the mixed layer's properties [S ~> ppt].
-  real, dimension(SZI_(G),SZJ_(G)) :: &
-    T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
-    S_top, &    ! Salinity of top layer used with correction_intxpa [S ~> ppt]
-    rho_top     ! Density anomaly of top layer used in calculating intx_pa_cor and inty_pa_cor
-  real :: zeros(SZI_(G))     ! An array of zero values that can be used as an argument [various]
-  real :: rho_in_situ(SZI_(G),SZJ_(G)) ! The in situ density [R ~> kg m-3].
   real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
                              ! density, [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
-  real :: p_surf_EOS(SZI_(G))  ! The pressure at the ocean surface determined from the surface height,
-                             ! consistent with what is used in the density integral routines [R L2 T-2 ~> Pa]
-  real :: p0(SZI_(G), SZJ_(G)) ! An array of zeros to use for pressure [R L2 T-2 ~> Pa].
-  real :: dz_geo_sfc         ! The change in surface geopotential height between adjacent cells [L2 T-2 ~> m2 s-2]
   real :: GxRho0             ! The gravitational acceleration times mean ocean density [R L2 Z-1 T-2 ~> Pa m-1]
   real :: GxRho_ref          ! The gravitational acceleration times reference density [R L2 Z-1 T-2 ~> Pa m-1]
   real :: rho0_int_density   ! Rho0 used in int_density_dz_* subroutines [R ~> kg m-3]
-  real :: rho0_set_pbce      ! Rho0 used in set_pbce_Bouss subroutine [R ~> kg m-3]
-  real :: h_neglect          ! A thickness that is so small it is usually lost
-                             ! in roundoff and can be neglected [H ~> m].
-  real :: I_Rho0             ! The inverse of the Boussinesq reference density [R-1 ~> m3 kg-1].
-  real :: G_Rho0             ! G_Earth / Rho_0 in [L2 Z-1 T-2 R-1 ~> m4 s-2 kg-1].
   real :: I_g_rho            ! The inverse of the density times the gravitational acceleration [Z T2 L-2 R-1 ~> m Pa-1]
   real :: rho_ref            ! The reference density [R ~> kg m-3].
   real :: dz_neglect         ! A minimal thickness [Z ~> m], like e.
   real :: dz_nonvanished     ! A small thickness considered to be vanished for mass weighting [Z ~> m]
-  real :: H_to_RL2_T2        ! A factor to convert from thickness units (H) to pressure
-                             ! units [R L2 T-2 H-1 ~> Pa m-1 or Pa m2 kg-1].
-  real :: T5(5)         ! Temperatures and salinities at five quadrature points [C ~> degC]
-  real :: S5(5)         ! Salinities at five quadrature points [S ~> ppt]
-  real :: p5(5)         ! Full pressures at five quadrature points for use with the equation of state [R L2 T-2 ~> Pa]
-  real :: pa5(5)        ! The pressure anomaly (i.e. pressure + g*RHO_0*e) at five quadrature points [R L2 T-2 ~> Pa].
-  real :: r5(5)         ! Densities at five quadrature points [R ~> kg m-3]
-  real :: wt_R          ! A weighting factor [nondim]
-  real, parameter :: C1_6 = 1.0/6.0    ! A rational constant [nondim]
-  real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
-  logical :: do_more_k       ! If true, there are still points where a flatter interface remains to be found.
   type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
   integer, dimension(2) :: EOSdom ! The i-computational domain for the equation of state
-  integer, dimension(2) :: EOSdom_h ! The i-computational domain for the equation of state at tracer points
   integer, dimension(2) :: EOSdom_u ! The i-computational domain for the equation of state at u-velocity points
   integer, dimension(2) :: EOSdom_v ! The i-computational domain for the equation of state at v-velocity points
-  integer :: EOSdom2d(2,2)  ! The 2D compute domain for the equation of state
   integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
-  integer :: i, j, k, m, kstart, kend
+  integer :: i, j, k, kstart, kend
   integer :: nkblock
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
@@ -1233,9 +1298,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   EOSdom_u(1) = Isq - (G%IsdB-1) ; EOSdom_u(2) = Ieq - (G%IsdB-1)
   EOSdom_v(1) = is - (G%isd-1)   ; EOSdom_v(2) = ie - (G%isd-1)
 
-  EOSdom2d(1,:) = EOSdom(:)
-  EOSdom2d(2,:) = [Jsq - (G%isd - 1), (je + 1) - (G%jsd - 1)]
-
   ! TODO: This would be done outside of the function!
 
   use_p_atm = associated(p_atm)
@@ -1243,22 +1305,17 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   use_ALE = .false.
   if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
 
-  h_neglect = GV%H_subroundoff
   dz_neglect = GV%dZ_subroundoff
   dz_nonvanished = GV%H_to_Z*CS%h_nonvanished
-  I_Rho0 = 1.0 / GV%Rho0
-  G_Rho0 = GV%g_Earth / GV%Rho0
   GxRho0 = GV%g_Earth * GV%Rho0
   rho_ref = CS%rho_ref
 
   if (CS%rho_ref_bug) then
     rho0_int_density = rho_ref
-    rho0_set_pbce = rho_ref
     GxRho_ref = GxRho0
     I_g_rho = 1.0 / (rho_ref * GV%g_Earth)
   else
     rho0_int_density = GV%Rho0
-    rho0_set_pbce = GV%Rho0
     GxRho_ref = GV%g_Earth * rho_ref
     I_g_rho = 1.0 / (GV%rho0 * GV%g_Earth)
   endif
@@ -1488,7 +1545,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = pa(i,j,nz+1) - GxRho_ref * (e(i,j,nz+1) - G%Z_ref)
       enddo ; enddo
-      call calc_SAL(pbot, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -1496,8 +1552,239 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
+    endif
+  endif
+
+end subroutine PressureForce_FV_Bouss_a
+
+!> The Fortran-only work between PressureForce_FV_Bouss_a and PressureForce_FV_Bouss_b: the
+!! self-attraction and loading geopotential anomaly (new answers) from the sea surface height or bottom
+!! pressure that PressureForce_FV_Bouss_a found.
+subroutine PressureForce_FV_Bouss_mid(G, US, CS, SSH, pbot, e_sal)
+  type(ocean_grid_type),            intent(in)    :: G   !< Ocean grid structure
+  type(unit_scale_type),            intent(in)    :: US  !< A dimensional unit scaling type
+  type(PressureForce_FV_CS),        intent(in)    :: CS  !< Finite volume PGF control structure
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    SSH            !< Sea surfae height anomaly for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    pbot           !< Total bottom pressure for self-attraction and loading. Used if
+                   !! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+
+  ! Calculate and add SAL geopotential anomaly to interface height (new answers)
+  if (CS%calculate_SAL .and. CS%tides_answer_date>20250131) then
+    if (CS%sal_use_bpa) then
+      call calc_SAL(pbot, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+    else
       call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
     endif
+  endif
+
+end subroutine PressureForce_FV_Bouss_mid
+
+!> The second stage of PressureForce_FV_Bouss_a, after PressureForce_FV_Bouss_mid: adds the
+!! self-attraction and loading and tidal geopotential anomalies, then finds the pressure gradient
+!! accelerations, pbce, eta, the Stanley diagnostics and the tidal and self-attraction and loading
+!! diagnostics.
+subroutine PressureForce_FV_Bouss_b(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
+                                    e_tidal_sal, e_sal_and_tide, e_sal_diag, p_stanley, rho_pgf, &
+                                    rho_stanley_pgf, T_t, T_b, S_t, S_b, e, pa, dpa, intz_dpa, intx_dpa, &
+                                    inty_dpa, Z_0p, T_tmp, S_tmp, pbce, eta)
+  type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
+  type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
+  type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> m]
+  type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
+  type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
+  type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
+  type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
+  real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
+                                                         !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)    :: &
+    e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources
+                   !! [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)    :: &
+    e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
+                   !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
+    e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(out)   :: &
+    e_sal_diag     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m],
+                   !! copied where it is posted as a diagnostic, before any later change to it.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
+    p_stanley      !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
+    rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+                             !! in Stanley parameterization.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(inout) :: &
+    e              !< Interface height in depth units [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(inout) :: &
+    pa             !< The pressure anomaly (i.e. pressure + g*RHO_0*e) at the
+                   !! the interface atop a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    dpa            !< The change in pressure anomaly between the top and bottom
+                   !! of a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    intz_dpa       !< The vertical integral in depth of the pressure anomaly less the
+                   !! pressure anomaly at the top of the layer [H R L2 T-2 ~> m Pa].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(in) :: &
+    intx_dpa       !< The change in intx_pa through a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(in) :: &
+    inty_dpa       !< The change in inty_pa through a layer [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    Z_0p           !< The height at which the pressure used in the equation of state is 0 [Z ~> m]
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target, intent(inout) :: &
+    T_tmp, &       !< Temporary array of temperatures where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [C ~> degC].
+    S_tmp          !< Temporary array of salinities where layers that are lighter
+                   !! than the mixed layer have the mixed layer's properties [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
+                                                         !! anomaly in each layer due to eta anomalies
+                                                         !! [L2 T-2 H-1 ~> m s-2].
+  real, dimension(SZI_(G),SZJ_(G)),          optional, intent(out) :: eta !< The sea-surface height used to
+                                                         !! calculate PFu and PFv [H ~> m], with any
+                                                         !! tidal contributions.
+  ! Local variables
+  real, dimension(SZI_(G),SZJ_(G))  :: &
+    dM          ! The barotropic adjustment to the Montgomery potential to
+                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)+1) :: &
+    intx_pa     ! The zonal integral of the pressure anomaly along the interface
+                ! atop a layer, divided by the grid spacing [R L2 T-2 ~> Pa].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)+1) :: &
+    inty_pa     ! The meridional integral of the pressure anomaly along the
+                ! interface atop a layer, divided by the grid spacing [R L2 T-2 ~> Pa].
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    intx_pa_cor ! Correction for curvature in intx_pa [R L2 T-2 ~> Pa]
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    inty_pa_cor ! Correction for curvature in inty_pa [R L2 T-2 ~> Pa]
+
+  ! These variables are used with reset_intxpa_integral.  The values are taken from different
+  ! interfaces as a function of position.
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    T_int_W, T_int_E, & ! Temperatures on the reference interface to the east and west of a u-point [C ~> degC]
+    S_int_W, S_int_E, & ! Salinities on the reference interface to the east and west of a u-point [S ~> ppt]
+    p_int_W, p_int_E, & ! Pressures on the reference interface to the east and west of a u-point [R L2 T-2 ~> Pa]
+    intx_pa_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
+                        ! from the value that would be obtained from assuming that pressure varies
+                        ! linearly with depth along that interface [R L2 T-2 ~> Pa].
+    dgeo_x, &           ! The change in x in geopotenial height along the reference interface [L2 T-2 ~> m2 s-2]
+    intx_pa_cor_ri      ! The correction to intx_pa based on the reference interface calculations [R L2 T-2 ~> Pa]
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    T_int_S, T_int_N, & ! Temperatures on the reference interface to the north and south of a v-point [C ~> degC]
+    S_int_S, S_int_N, & ! Salinities on the reference interface to the north and south of a v-point [S ~> ppt]
+    p_int_S, p_int_N, & ! Pressures on the reference interface to the north and south of a v-point [R L2 T-2 ~> Pa]
+    inty_pa_nonlin, &   ! Deviations in the previous version of intx_pa for the reference interface
+                        ! from the value that would be obtained from assuming that pressure varies
+                        ! linearly with depth along that interface [R L2 T-2 ~> Pa].
+    dgeo_y, &           ! The change in y in geopotenial height along the reference interface [L2 T-2 ~> m2 s-2]
+    inty_pa_cor_ri      ! The correction to inty_pa based on the reference interface calculations [R L2 T-2 ~> Pa]
+  logical, dimension(SZIB_(G),SZJ_(G)) :: &
+    seek_x_cor          ! If true, try to find a u-point interface that would provide a better estimate
+                        ! of the curvature terms in the intx_pa.
+  logical, dimension(SZI_(G),SZJB_(G)) :: &
+    seek_y_cor          ! If true, try to find a v-point interface that would provide a better estimate
+                        ! of the curvature terms in the inty_pa.
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    delta_z_x           ! If using flattest interface for reset integral, store x interface differences [Z ~> m]
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    delta_z_y           ! If using flattest interface for reset integral, store y interface differences [Z ~> m]
+
+  real, dimension(SZI_(G),SZJ_(G)) :: &
+    T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
+    S_top, &    ! Salinity of top layer used with correction_intxpa [S ~> ppt]
+    rho_top     ! Density anomaly of top layer used in calculating intx_pa_cor and inty_pa_cor
+  real :: zeros(SZI_(G))     ! An array of zero values that can be used as an argument [various]
+  real :: rho_in_situ(SZI_(G),SZJ_(G)) ! The in situ density [R ~> kg m-3].
+  real :: p_surf_EOS(SZI_(G))  ! The pressure at the ocean surface determined from the surface height,
+                             ! consistent with what is used in the density integral routines [R L2 T-2 ~> Pa]
+  real :: p0(SZI_(G), SZJ_(G)) ! An array of zeros to use for pressure [R L2 T-2 ~> Pa].
+  real :: dz_geo_sfc         ! The change in surface geopotential height between adjacent cells [L2 T-2 ~> m2 s-2]
+  real :: GxRho0             ! The gravitational acceleration times mean ocean density [R L2 Z-1 T-2 ~> Pa m-1]
+  real :: GxRho_ref          ! The gravitational acceleration times reference density [R L2 Z-1 T-2 ~> Pa m-1]
+  real :: rho0_set_pbce      ! Rho0 used in set_pbce_Bouss subroutine [R ~> kg m-3]
+  real :: h_neglect          ! A thickness that is so small it is usually lost
+                             ! in roundoff and can be neglected [H ~> m].
+  real :: I_Rho0             ! The inverse of the Boussinesq reference density [R-1 ~> m3 kg-1].
+  real :: G_Rho0             ! G_Earth / Rho_0 in [L2 Z-1 T-2 R-1 ~> m4 s-2 kg-1].
+  real :: rho_ref            ! The reference density [R ~> kg m-3].
+  real :: H_to_RL2_T2        ! A factor to convert from thickness units (H) to pressure
+                             ! units [R L2 T-2 H-1 ~> Pa m-1 or Pa m2 kg-1].
+  real :: T5(5)         ! Temperatures and salinities at five quadrature points [C ~> degC]
+  real :: S5(5)         ! Salinities at five quadrature points [S ~> ppt]
+  real :: p5(5)         ! Full pressures at five quadrature points for use with the equation of state [R L2 T-2 ~> Pa]
+  real :: pa5(5)        ! The pressure anomaly (i.e. pressure + g*RHO_0*e) at five quadrature points [R L2 T-2 ~> Pa].
+  real :: r5(5)         ! Densities at five quadrature points [R ~> kg m-3]
+  real :: wt_R          ! A weighting factor [nondim]
+  real, parameter :: C1_6 = 1.0/6.0    ! A rational constant [nondim]
+  real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
+  logical :: use_p_atm       ! If true, use the atmospheric pressure.
+  logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
+  logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
+  logical :: do_more_k       ! If true, there are still points where a flatter interface remains to be found.
+  type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
+  integer, dimension(2) :: EOSdom ! The i-computational domain for the equation of state
+  integer, dimension(2) :: EOSdom_h ! The i-computational domain for the equation of state at tracer points
+  integer :: EOSdom2d(2,2)  ! The 2D compute domain for the equation of state
+  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
+  integer :: i, j, k, m
+  integer :: nkblock
+
+  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
+  nkblock = CS%nkblock ; if (nkblock <= 0) nkblock = nz
+  nkmb=GV%nk_rho_varies
+  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
+
+  EOSdom2d(1,:) = EOSdom(:)
+  EOSdom2d(2,:) = [Jsq - (G%isd - 1), (je + 1) - (G%jsd - 1)]
+
+  ! TODO: This would be done outside of the function!
+
+  use_p_atm = associated(p_atm)
+  use_EOS = associated(tv%eqn_of_state)
+  use_ALE = .false.
+  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+
+  h_neglect = GV%H_subroundoff
+  I_Rho0 = 1.0 / GV%Rho0
+  G_Rho0 = GV%g_Earth / GV%Rho0
+  GxRho0 = GV%g_Earth * GV%Rho0
+  rho_ref = CS%rho_ref
+
+  if (CS%rho_ref_bug) then
+    rho0_set_pbce = rho_ref
+    GxRho_ref = GxRho0
+  else
+    rho0_set_pbce = GV%Rho0
+    GxRho_ref = GV%g_Earth * rho_ref
+  endif
+
+  ! T_tmp and S_tmp were filled by PressureForce_FV_Bouss_a when there is a bulk mixed layer.
+  if (use_EOS) then
+    if (nkmb>0) then
+      tv_tmp%T => T_tmp ; tv_tmp%S => S_tmp
+      tv_tmp%eqn_of_state => tv%eqn_of_state
+    else
+      tv_tmp%T => tv%T ; tv_tmp%S => tv%S
+      tv_tmp%eqn_of_state => tv%eqn_of_state
+    endif
+  endif
+
+  ! Calculate and add SAL geopotential anomaly to interface height (new answers)
+  if (CS%calculate_SAL .and. CS%tides_answer_date>20250131) then
     if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -2182,7 +2469,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       enddo ; enddo ; enddo ; endif
     endif
   endif
-end subroutine PressureForce_FV_Bouss
+end subroutine PressureForce_FV_Bouss_b
 
 !> The Fortran-only work PressureForce_FV_Bouss needs done before it: checks that the module is
 !! initialized, finds the self-attraction and loading (old answers only) and tidal geopotential

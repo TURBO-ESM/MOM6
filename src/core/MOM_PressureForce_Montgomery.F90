@@ -24,7 +24,8 @@ implicit none ; private
 
 #include <MOM_memory.h>
 
-public PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss, Set_pbce_Bouss
+public PressureForce_Mont_Bouss, Set_pbce_Bouss
+public PressureForce_Mont_nonBouss_a, PressureForce_Mont_nonBouss_mid, PressureForce_Mont_nonBouss_b
 public Set_pbce_nonBouss, PressureForce_Mont_init
 public PressureForce_Mont_Bouss_pre, PressureForce_Mont_nonBouss_pre, PressureForce_Mont_post
 
@@ -69,94 +70,54 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, e_sal, e_tide_eq, e_tide_sal, &
-                                       pbce, eta)
+!!
+!! This is the first stage, through the interface pressures, eta and the sea surface height used for
+!! self-attraction and loading.  PressureForce_Mont_nonBouss_mid and then PressureForce_Mont_nonBouss_b
+!! complete it.
+subroutine PressureForce_Mont_nonBouss_a(h, tv, G, GV, US, CS, p_atm, p, SSH, geopot_bot, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness, [H ~> kg m-2].
   type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables.
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration due to pressure gradients
-                                                                 !! (equal to -dM/dx) [L T-2 ~> m s-2].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration due to pressure gradients
-                                                                 !! (equal to -dM/dy) [L T-2 ~> m s-2].
   type(PressureForce_Mont_CS),                intent(inout) :: CS  !< Control structure for Montgomery potential PGF
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean or
                                                                  !! atmosphere-ocean [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
-    e_sal       !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
-                !! specific to tides [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                                    optional, intent(out) :: pbce !< The baroclinic pressure anomaly in
-                                                                 !! each layer due to free surface height anomalies,
-                                                                 !! [L2 T-2 H-1 ~> m s-2 or m4 kg-1 s-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(out) :: &
+    p             !< Interface pressure [R L2 T-2 ~> Pa].
+                  !! p may be adjusted (with a nonlinear equation of state) so that
+                  !! its derivative compensates for the adiabatic compressibility
+                  !! in seawater, but p will still be close to the pressure.
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    SSH           !< The sea surface height anomaly, in depth units [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: &
+    geopot_bot    !<   Bottom geopotential relative to a temporally fixed reference value,
+                  !! including any tidal contributions [L2 T-2 ~> m2 s-2].
   real, dimension(SZI_(G),SZJ_(G)), optional, intent(out) :: eta !< The total column mass used to calculate
                                                                  !! PFu and PFv [H ~> kg m-2].
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
-    M, &          ! The Montgomery potential, M = (p/rho + gz)  [L2 T-2 ~> m2 s-2].
-    alpha_star, & ! Compression adjusted specific volume [R-1 ~> m3 kg-1].
     dz_geo        !   The change in geopotential across a layer [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: p ! Interface pressure [R L2 T-2 ~> Pa].
-                ! p may be adjusted (with a nonlinear equation of state) so that
-                ! its derivative compensates for the adiabatic compressibility
-                ! in seawater, but p will still be close to the pressure.
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target :: &
-    T_tmp, &    ! Temporary array of temperatures where layers that are lighter
-                ! than the mixed layer have the mixed layer's properties [C ~> degC].
-    S_tmp       ! Temporary array of salinities where layers that are lighter
-                ! than the mixed layer have the mixed layer's properties [S ~> ppt].
 
-  real, dimension(SZI_(G)) :: Rho_cv_BL  ! The coordinate potential density in the
-                  ! deepest variable density near-surface layer [R ~> kg m-3].
 
-  real, dimension(SZI_(G),SZJ_(G)) :: &
-    dM, &         !   A barotropic correction to the Montgomery potentials to enable the use
-                  ! of a reduced gravity form of the equations [L2 T-2 ~> m2 s-2].
-    dp_star, &    ! Layer thickness after compensation for compressibility [R L2 T-2 ~> Pa].
-    SSH, &        ! The sea surface height anomaly, in depth units [Z ~> m].
-    geopot_bot    !   Bottom geopotential relative to a temporally fixed reference value,
-                  ! including any tidal contributions [L2 T-2 ~> m2 s-2].
-  real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
-                             ! density [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
-  real :: rho_in_situ(SZI_(G)) !In-situ density of a layer [R ~> kg m-3].
-  real :: PFu_bc, PFv_bc     ! The pressure gradient force due to along-layer
-                             ! compensated density gradients [L T-2 ~> m s-2]
-  real :: dp_neglect         ! A thickness that is so small it is usually lost
-                             ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
-  logical :: is_split        ! A flag indicating whether the pressure gradient terms are to be
-                             ! split into barotropic and baroclinic pieces.
-  type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
 
   real :: I_gEarth           ! The inverse of g_Earth [T2 Z L-2 ~> s2 m-1]
 !  real :: dalpha
   real :: Pa_to_H     ! A factor to convert from R L2 T-2 to the thickness units (H)
                       ! [H T2 R-1 L-2 ~> m2 s2 kg-1 or s2 m-1].
   real :: alpha_Lay(SZK_(GV)) ! The specific volume of each layer [R-1 ~> m3 kg-1].
-  real :: dalpha_int(SZK_(GV)+1) ! The change in specific volume across each
-                             ! interface [R-1 ~> m3 kg-1].
-  integer, dimension(2) :: EOSdom ! The computational domain for the equation of state
-  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
+  integer :: Isq, Ieq, Jsq, Jeq, nz
   integer :: i, j, k
-  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
-  nkmb=GV%nk_rho_varies
+  nz = GV%ke
   Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
-  EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
 
   use_p_atm = associated(p_atm)
-  is_split = present(pbce)
   use_EOS = associated(tv%eqn_of_state)
 
   I_gEarth = 1.0 / GV%g_Earth
-  dp_neglect = GV%g_Earth * GV%H_to_RZ * GV%H_subroundoff
   do k=1,nz ; alpha_Lay(k) = 1.0 / (GV%Rlay(k)) ; enddo
-  do k=2,nz ; dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
   if (use_p_atm) then
     !$OMP parallel do default(shared)
@@ -214,8 +175,112 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, e_
         SSH(i,j) = SSH(i,j) + GV%H_to_RZ * h(i,j,k) * alpha_Lay(k)
       enddo ; enddo ; enddo
     endif
+  endif
 
+end subroutine PressureForce_Mont_nonBouss_a
+
+!> The Fortran-only work between PressureForce_Mont_nonBouss_a and PressureForce_Mont_nonBouss_b: the
+!! self-attraction and loading geopotential anomaly from the sea surface height that
+!! PressureForce_Mont_nonBouss_a found.
+subroutine PressureForce_Mont_nonBouss_mid(G, US, CS, SSH, e_sal)
+  type(ocean_grid_type),            intent(in)    :: G   !< Ocean grid structure.
+  type(unit_scale_type),            intent(in)    :: US  !< A dimensional unit scaling type
+  type(PressureForce_Mont_CS),      intent(in)    :: CS  !< Control structure for Montgomery potential PGF
+  real, dimension(SZI_(G),SZJ_(G)), intent(in) :: &
+    SSH           !< The sea surface height anomaly, in depth units [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    e_sal         !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+
+  ! Calculate and add the self-attraction and loading geopotential anomaly.
+  if (CS%calculate_SAL) then
     call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+  endif
+
+end subroutine PressureForce_Mont_nonBouss_mid
+
+!> The second stage of PressureForce_Mont_nonBouss_a, after PressureForce_Mont_nonBouss_mid: adds the
+!! self-attraction and loading and tidal geopotential anomalies to the bottom geopotential, then finds
+!! the Montgomery potential, the pressure gradient accelerations and pbce.
+subroutine PressureForce_Mont_nonBouss_b(tv, PFu, PFv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal, p, &
+                                         geopot_bot, pbce)
+  type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
+  type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
+  type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
+  type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables.
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration due to pressure gradients
+                                                                 !! (equal to -dM/dx) [L T-2 ~> m s-2].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration due to pressure gradients
+                                                                 !! (equal to -dM/dy) [L T-2 ~> m s-2].
+  type(PressureForce_Mont_CS),                intent(inout) :: CS  !< Control structure for Montgomery potential PGF
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_sal       !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
+    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(in) :: &
+    p             !< Interface pressure [R L2 T-2 ~> Pa].
+                  !! p may be adjusted (with a nonlinear equation of state) so that
+                  !! its derivative compensates for the adiabatic compressibility
+                  !! in seawater, but p will still be close to the pressure.
+  real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
+    geopot_bot    !<   Bottom geopotential relative to a temporally fixed reference value,
+                  !! including any tidal contributions [L2 T-2 ~> m2 s-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                                    optional, intent(out) :: pbce !< The baroclinic pressure anomaly in
+                                                                 !! each layer due to free surface height anomalies,
+                                                                 !! [L2 T-2 H-1 ~> m s-2 or m4 kg-1 s-2].
+  ! Local variables
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
+    M, &          ! The Montgomery potential, M = (p/rho + gz)  [L2 T-2 ~> m2 s-2].
+    alpha_star    ! Compression adjusted specific volume [R-1 ~> m3 kg-1].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target :: &
+    T_tmp, &    ! Temporary array of temperatures where layers that are lighter
+                ! than the mixed layer have the mixed layer's properties [C ~> degC].
+    S_tmp       ! Temporary array of salinities where layers that are lighter
+                ! than the mixed layer have the mixed layer's properties [S ~> ppt].
+
+  real, dimension(SZI_(G)) :: Rho_cv_BL  ! The coordinate potential density in the
+                  ! deepest variable density near-surface layer [R ~> kg m-3].
+
+  real, dimension(SZI_(G),SZJ_(G)) :: &
+    dM, &         !   A barotropic correction to the Montgomery potentials to enable the use
+                  ! of a reduced gravity form of the equations [L2 T-2 ~> m2 s-2].
+    dp_star       ! Layer thickness after compensation for compressibility [R L2 T-2 ~> Pa].
+  real :: p_ref(SZI_(G))     !   The pressure used to calculate the coordinate
+                             ! density [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
+  real :: rho_in_situ(SZI_(G)) !In-situ density of a layer [R ~> kg m-3].
+  real :: PFu_bc, PFv_bc     ! The pressure gradient force due to along-layer
+                             ! compensated density gradients [L T-2 ~> m s-2]
+  real :: dp_neglect         ! A thickness that is so small it is usually lost
+                             ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
+  logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
+  logical :: is_split        ! A flag indicating whether the pressure gradient terms are to be
+                             ! split into barotropic and baroclinic pieces.
+  type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
+
+!  real :: dalpha
+  real :: alpha_Lay(SZK_(GV)) ! The specific volume of each layer [R-1 ~> m3 kg-1].
+  real :: dalpha_int(SZK_(GV)+1) ! The change in specific volume across each
+                             ! interface [R-1 ~> m3 kg-1].
+  integer, dimension(2) :: EOSdom ! The computational domain for the equation of state
+  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
+  integer :: i, j, k
+  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
+  nkmb=GV%nk_rho_varies
+  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
+
+  is_split = present(pbce)
+  use_EOS = associated(tv%eqn_of_state)
+
+  dp_neglect = GV%g_Earth * GV%H_to_RZ * GV%H_subroundoff
+  do k=1,nz ; alpha_Lay(k) = 1.0 / (GV%Rlay(k)) ; enddo
+  do k=2,nz ; dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
+
+  ! Calculate and add the self-attraction and loading geopotential anomaly.
+  if (CS%calculate_SAL) then
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       geopot_bot(i,j) = geopot_bot(i,j) - GV%g_Earth*e_sal(i,j)
@@ -360,7 +425,7 @@ subroutine PressureForce_Mont_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, p_atm, e_
     enddo
   endif ! use_EOS
 
-end subroutine PressureForce_Mont_nonBouss
+end subroutine PressureForce_Mont_nonBouss_b
 
 !> The Fortran-only work PressureForce_Mont_nonBouss needs done before it: checks that the module is
 !! initialized and that the equation of state is supported, and the tidal geopotential anomalies.
