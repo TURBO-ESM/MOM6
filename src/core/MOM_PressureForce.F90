@@ -84,13 +84,19 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
                              ! in Stanley parameterization.
   real, dimension(SZI_(G),SZJ_(G),SZK_(G)) :: &
     p_stanley   ! Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
+    S_t, S_b, & ! Top and bottom edge values for linear reconstructions
+                ! of salinity within each layer [S ~> ppt].
+    T_t, T_b    ! Top and bottom edge values for linear reconstructions
+                ! of temperature within each layer [C ~> degC].
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
-      call PressureForce_FV_Bouss_pre(h, G, GV, US, CS%PressureForce_FV, e_sal, e_tidal_eq, e_tidal_sal, &
-                                      e_sal_and_tide)
+      call PressureForce_FV_Bouss_pre(h, tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_sal, e_tidal_eq, &
+                                      e_tidal_sal, e_sal_and_tide, T_t, T_b, S_t, S_b)
     else
-      call PressureForce_FV_nonBouss_pre(tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_tidal_eq, e_tidal_sal)
+      call PressureForce_FV_nonBouss_pre(h, tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_tidal_eq, e_tidal_sal, &
+                                         T_t, T_b, S_t, S_b)
     endif
   else
     if (GV%Boussinesq) then
@@ -102,7 +108,7 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
 
   call PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, &
                         e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf, &
-                        pbce, eta)
+                        T_t, T_b, S_t, S_b, pbce, eta)
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
@@ -122,7 +128,7 @@ end subroutine PressureForce
 !! Montgomery potential form of the pressure force, in its Boussinesq or non-Boussinesq version.
 subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
                             e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
-                            rho_pgf, rho_stanley_pgf, pbce, eta)
+                            rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),   intent(in)  :: G    !< The ocean's grid structure
   type(verticalGrid_type), intent(in)  :: GV   !< The ocean's vertical grid structure
   type(unit_scale_type),   intent(in)  :: US   !< A dimensional unit scaling type
@@ -163,6 +169,12 @@ subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm,
                            intent(out) :: rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with
                                                !! and without SGS T variance in Stanley parameterization.
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                           intent(inout) :: S_t, S_b !< Top and bottom edge values for linear reconstructions
+                                               !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                           intent(inout) :: T_t, T_b !< Top and bottom edge values for linear reconstructions
+                                               !! of temperature within each layer [C ~> degC].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                  optional, intent(out) :: pbce !< The baroclinic pressure anomaly in each layer
                                                !! due to eta anomalies [L2 T-2 H-1 ~> m s-2 or m4 s-2 kg-1].
   real, dimension(SZI_(G),SZJ_(G)), &
@@ -174,11 +186,11 @@ subroutine PressureForce_TR(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm,
       call PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS%PressureForce_FV, &
                                    ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
                                    e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf, &
-                                   pbce, eta)
+                                   T_t, T_b, S_t, S_b, pbce, eta)
     else
       call PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS%PressureForce_FV, &
                                       ALE_CSp, ADp, p_atm, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
-                                      e_sal_diag, MassWt_u, MassWt_v, pbce, eta)
+                                      e_sal_diag, MassWt_u, MassWt_v, T_t, T_b, S_t, S_b, pbce, eta)
     endif
   else
     if (GV%Boussinesq) then

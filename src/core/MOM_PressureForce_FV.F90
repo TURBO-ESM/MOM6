@@ -135,7 +135,8 @@ contains
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
 subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
-                                     e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, pbce, eta)
+                                     e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, &
+                                     T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -163,6 +164,12 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     MassWt_u       !< The fractional mass weighting at a u-point [nondim].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: &
     MassWt_v       !< The fractional mass weighting at a v-point [nondim].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
                                                            !! anomaly in each layer due to eta anomalies
                                                            !! [L2 T-2 H-1 ~> m4 s-2 kg-1].
@@ -175,11 +182,6 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
                 ! than the mixed layer have the mixed layer's properties [C ~> degC].
     S_tmp       ! Temporary array of salinities where layers that are lighter
                 ! than the mixed layer have the mixed layer's properties [S ~> ppt].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
-    S_t, S_b, & ! Top and bottom edge values for linear reconstructions
-                ! of salinity within each layer [S ~> ppt].
-    T_t, T_b    ! Top and bottom edge values for linear reconstructions
-                ! of temperature within each layer [C ~> degC].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
     dza, &      ! The change in geopotential anomaly between the top and bottom
                 ! of a layer [L2 T-2 ~> m2 s-2].
@@ -357,17 +359,9 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     endif
   endif
 
-  ! If regridding is activated, do a linear reconstruction of salinity
-  ! and temperature across each layer. The subscripts 't' and 'b' refer
-  ! to top and bottom values within each layer (these are the only degrees
-  ! of freedom needed to know the linear profile).
-  if ( use_ALE .and. (CS%Recon_Scheme == 1) ) then
-      call TS_PLM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
-  elseif ( use_ALE .and. (CS%Recon_Scheme == 2) ) then
-      call TS_PPM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
-  elseif ( use_ALE .and. (CS%Recon_Scheme == 3) ) then
-      call TS_PLM_WLS_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h)
-  elseif (CS%reset_intxpa_integral) then
+  ! T_t, T_b, S_t and S_b were set by PressureForce_FV_nonBouss_pre when use_ALE and CS%Recon_Scheme is 1, 2 or 3.
+  if (CS%reset_intxpa_integral .and. .not.(use_ALE .and. ((CS%Recon_Scheme == 1) .or. &
+      (CS%Recon_Scheme == 2) .or. (CS%Recon_Scheme == 3)))) then
     do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       T_b(i,j,k) = tv%T(i,j,k) ; S_b(i,j,k) = tv%S(i,j,k)
     enddo ; enddo ; enddo
@@ -939,11 +933,14 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
 end subroutine PressureForce_FV_nonBouss
 
 !> The Fortran-only work PressureForce_FV_nonBouss needs done before it: checks that the module is
-!! initialized and that the configuration is supported, and the tidal geopotential anomalies.
-subroutine PressureForce_FV_nonBouss_pre(tv, G, GV, US, CS, ALE_CSp, e_tidal_eq, e_tidal_sal)
-  type(thermo_var_ptrs),            intent(in)    :: tv  !< Thermodynamic variables
+!! initialized and that the configuration is supported, the tidal geopotential anomalies, and the
+!! top and bottom edge values of the ALE reconstructions of temperature and salinity.
+subroutine PressureForce_FV_nonBouss_pre(h, tv, G, GV, US, CS, ALE_CSp, e_tidal_eq, e_tidal_sal, &
+                                         T_t, T_b, S_t, S_b)
   type(ocean_grid_type),            intent(in)    :: G   !< Ocean grid structure
   type(verticalGrid_type),          intent(in)    :: GV  !< Vertical grid structure
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in) :: h !< Layer thickness [H ~> kg m-2]
+  type(thermo_var_ptrs),            intent(in)    :: tv  !< Thermodynamic variables
   type(unit_scale_type),            intent(in)    :: US  !< A dimensional unit scaling type
   type(PressureForce_FV_CS),        intent(in)    :: CS  !< Finite volume PGF control structure
   type(ALE_CS),                     pointer       :: ALE_CSp !< ALE control structure
@@ -952,6 +949,12 @@ subroutine PressureForce_FV_nonBouss_pre(tv, G, GV, US, CS, ALE_CSp, e_tidal_eq,
   real, dimension(SZI_(G),SZJ_(G)), intent(inout) :: &
     e_tidal_sal    !< The bottom geopotential anomaly due to harmonic self-attraction and loading
                    !! specific to tides [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
   ! Local variables
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
@@ -979,6 +982,18 @@ subroutine PressureForce_FV_nonBouss_pre(tv, G, GV, US, CS, ALE_CSp, e_tidal_eq,
     if ((CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq)) then
       call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
     endif
+  endif
+
+  ! If regridding is activated, do a linear reconstruction of salinity
+  ! and temperature across each layer. The subscripts 't' and 'b' refer
+  ! to top and bottom values within each layer (these are the only degrees
+  ! of freedom needed to know the linear profile).
+  if ( use_ALE .and. (CS%Recon_Scheme == 1) ) then
+      call TS_PLM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
+  elseif ( use_ALE .and. (CS%Recon_Scheme == 2) ) then
+      call TS_PPM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
+  elseif ( use_ALE .and. (CS%Recon_Scheme == 3) ) then
+      call TS_PLM_WLS_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h)
   endif
 
 end subroutine PressureForce_FV_nonBouss_pre
@@ -1041,7 +1056,7 @@ end subroutine PressureForce_FV_nonBouss_post
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
 subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
                                   e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
-                                  rho_pgf, rho_stanley_pgf, pbce, eta)
+                                  rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -1076,6 +1091,12 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(out)   :: &
     rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
                              !! in Stanley parameterization.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
                                                          !! anomaly in each layer due to eta anomalies
                                                          !! [L2 T-2 H-1 ~> m s-2].
@@ -1156,11 +1177,6 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
                 ! than the mixed layer have the mixed layer's properties [C ~> degC].
     S_tmp       ! Temporary array of salinities where layers that are lighter
                 ! than the mixed layer have the mixed layer's properties [S ~> ppt].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
-    S_t, S_b, & ! Top and bottom edge values for linear reconstructions
-                ! of salinity within each layer [S ~> ppt].
-    T_t, T_b    ! Top and bottom edge values for linear reconstructions
-                ! of temperature within each layer [C ~> degC].
   real, dimension(SZI_(G),SZJ_(G)) :: &
     T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
     S_top, &    ! Salinity of top layer used with correction_intxpa [S ~> ppt]
@@ -1335,17 +1351,9 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
     !$omp target enter data map(to: tv_tmp, tv_tmp%T, tv_tmp%S)
   endif
 
-  ! If regridding is activated, do a linear reconstruction of salinity
-  ! and temperature across each layer. The subscripts 't' and 'b' refer
-  ! to top and bottom values within each layer (these are the only degrees
-  ! of freedom needed to know the linear profile).
-  if ( use_ALE .and. (CS%Recon_Scheme == 1) ) then
-    call TS_PLM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
-  elseif ( use_ALE .and. (CS%Recon_Scheme == 2) ) then
-    call TS_PPM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
-  elseif ( use_ALE .and. (CS%Recon_Scheme == 3) ) then
-      call TS_PLM_WLS_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h)
-  elseif (CS%reset_intxpa_integral) then
+  ! T_t, T_b, S_t and S_b were set by PressureForce_FV_Bouss_pre when use_ALE and CS%Recon_Scheme is 1, 2 or 3.
+  if (CS%reset_intxpa_integral .and. .not.(use_ALE .and. ((CS%Recon_Scheme == 1) .or. &
+      (CS%Recon_Scheme == 2) .or. (CS%Recon_Scheme == 3)))) then
     do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       T_b(i,j,k) = tv%T(i,j,k) ; S_b(i,j,k) = tv%S(i,j,k)
     enddo ; enddo ; enddo
@@ -2177,14 +2185,18 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
 end subroutine PressureForce_FV_Bouss
 
 !> The Fortran-only work PressureForce_FV_Bouss needs done before it: checks that the module is
-!! initialized, and finds the self-attraction and loading (old answers only) and tidal geopotential
-!! anomalies that do not depend on what PressureForce_FV_Bouss computes.
-subroutine PressureForce_FV_Bouss_pre(h, G, GV, US, CS, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide)
+!! initialized, finds the self-attraction and loading (old answers only) and tidal geopotential
+!! anomalies that do not depend on what PressureForce_FV_Bouss computes, and finds the top and
+!! bottom edge values of the ALE reconstructions of temperature and salinity.
+subroutine PressureForce_FV_Bouss_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq, e_tidal_sal, &
+                                      e_sal_and_tide, T_t, T_b, S_t, S_b)
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure
   type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure
   type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(in)    :: h   !< Layer thickness [H ~> m]
+  type(thermo_var_ptrs),                     intent(in)    :: tv  !< Thermodynamic variables
   type(PressureForce_FV_CS),                 intent(in)    :: CS  !< Finite volume PGF control structure
+  type(ALE_CS),                              pointer       :: ALE_CSp !< ALE control structure
   real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
     e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
@@ -2195,10 +2207,18 @@ subroutine PressureForce_FV_Bouss_pre(h, G, GV, US, CS, e_sal, e_tidal_eq, e_tid
                    !! specific to tides [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
     e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G))  :: &
     SSH         ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
+  logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
+  logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
   integer :: Isq, Ieq, Jsq, Jeq, nz
   integer :: i, j, k
 
@@ -2236,6 +2256,22 @@ subroutine PressureForce_FV_Bouss_pre(h, G, GV, US, CS, e_sal, e_tidal_eq, e_tid
   ! Calculate and add tidal geopotential anomaly to interface height (new answers)
   if (CS%tides .and. CS%tides_answer_date>20250131) then
     call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
+  endif
+
+  use_EOS = associated(tv%eqn_of_state)
+  use_ALE = .false.
+  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+
+  ! If regridding is activated, do a linear reconstruction of salinity
+  ! and temperature across each layer. The subscripts 't' and 'b' refer
+  ! to top and bottom values within each layer (these are the only degrees
+  ! of freedom needed to know the linear profile).
+  if ( use_ALE .and. (CS%Recon_Scheme == 1) ) then
+    call TS_PLM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
+  elseif ( use_ALE .and. (CS%Recon_Scheme == 2) ) then
+    call TS_PPM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
+  elseif ( use_ALE .and. (CS%Recon_Scheme == 3) ) then
+      call TS_PLM_WLS_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h)
   endif
 
 end subroutine PressureForce_FV_Bouss_pre
