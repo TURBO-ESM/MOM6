@@ -114,7 +114,7 @@ interface calculate_compress
 end interface calculate_compress
 
 !> A control structure for the equation of state
-type, public :: EOS_type ; private
+type, public :: EOS_type
   integer :: form_of_EOS = 0 !< The equation of state to use.
   integer :: form_of_TFreeze = 0 !< The expression for the potential temperature
                              !! of the freezing point.
