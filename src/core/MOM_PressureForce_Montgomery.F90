@@ -180,7 +180,7 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
   real :: dp_neglect         ! A thickness that is so small it is usually lost
                              ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  real, dimension(:,:,:), pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m s-2 or m4 kg-1 s-2]
+  type(RealArray_t) :: p_a, alpha_star_a ! Copies of p and alpha_star passed to Set_pbce_nonBouss
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), pointer :: PFu_bc_diag ! PFu_bc_diag_a viewed as an array [L T-2 ~> m s-2]
   real, dimension(:,:,:), pointer :: PFv_bc_diag ! PFv_bc_diag_a viewed as an array [L T-2 ~> m s-2]
@@ -223,9 +223,8 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
   call e_sal_a%view(e_sal)
   call e_tide_eq_a%view(e_tide_eq)
   call e_tide_sal_a%view(e_tide_sal)
-  nullify(p_atm, pbce, eta, PFu_bc_diag, PFv_bc_diag)
+  nullify(p_atm, eta, PFu_bc_diag, PFv_bc_diag)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
-  if (pbce_a%associated()) call pbce_a%view(pbce)
   if (eta_a%associated()) call eta_a%view(eta)
   if (PFu_bc_diag_a%associated()) call PFu_bc_diag_a%view(PFu_bc_diag)
   if (PFv_bc_diag_a%associated()) call PFv_bc_diag_a%view(PFv_bc_diag)
@@ -407,7 +406,10 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
 
   ! Note that ddM/dPb = alpha_star(i,j,1)
   if (pbce_a%associated()) then
-    call Set_pbce_nonBouss(p, tv_use, G, GV, US, CS%GFS_scale, pbce, alpha_star)
+    call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
+    call alpha_star_a%alloc(lb=LBOUND(alpha_star), ub=UBOUND(alpha_star), source=alpha_star)
+    call Set_pbce_nonBouss(p_a, tv_use, G, GV, US, CS%GFS_scale, pbce_a, alpha_star_a)
+    call p_a%free() ; call alpha_star_a%free()
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -516,7 +518,7 @@ subroutine PressureForce_Mont_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, PFu_
   real :: dz_neglect         ! A vertical distance that is so small it is usually lost
                              ! in roundoff and can be neglected [Z ~> m].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  real, dimension(:,:,:), pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m s-2]
+  type(RealArray_t) :: e_a, rho_star_a ! Copies of e and rho_star passed to Set_pbce_Bouss
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), pointer :: PFu_bc_diag ! PFu_bc_diag_a viewed as an array [L T-2 ~> m s-2]
   real, dimension(:,:,:), pointer :: PFv_bc_diag ! PFv_bc_diag_a viewed as an array [L T-2 ~> m s-2]
@@ -554,9 +556,8 @@ subroutine PressureForce_Mont_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, PFu_
   call e_sal_a%view(e_sal)
   call e_tide_eq_a%view(e_tide_eq)
   call e_tide_sal_a%view(e_tide_sal)
-  nullify(p_atm, pbce, eta, PFu_bc_diag, PFv_bc_diag)
+  nullify(p_atm, eta, PFu_bc_diag, PFv_bc_diag)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
-  if (pbce_a%associated()) call pbce_a%view(pbce)
   if (eta_a%associated()) call eta_a%view(eta)
   if (PFu_bc_diag_a%associated()) call PFu_bc_diag_a%view(PFu_bc_diag)
   if (PFv_bc_diag_a%associated()) call PFv_bc_diag_a%view(PFv_bc_diag)
@@ -671,7 +672,10 @@ subroutine PressureForce_Mont_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, PFu_
   endif ! use_EOS
 
   if (pbce_a%associated()) then
-    call Set_pbce_Bouss(e, tv_use, G, GV, US, CS%Rho0, CS%GFS_scale, pbce, rho_star, 1)
+    call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
+    call rho_star_a%alloc(lb=LBOUND(rho_star), ub=UBOUND(rho_star), source=rho_star)
+    call Set_pbce_Bouss(e_a, tv_use, G, GV, US, CS%Rho0, CS%GFS_scale, pbce_a, rho_star_a, 1)
+    call e_a%free() ; call rho_star_a%free()
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -832,22 +836,20 @@ end subroutine PressureForce_Mont_post
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the free surface height.
-subroutine Set_pbce_Bouss(e, tv_a, G, GV, US, Rho0, GFS_scale, pbce, rho_star, nkblock)
+subroutine Set_pbce_Bouss(e_a, tv_a, G, GV, US, Rho0, GFS_scale, pbce_a, rho_star_a, nkblock)
   type(ocean_grid_type),                intent(in)  :: G    !< Ocean grid structure
   type(verticalGrid_type),              intent(in)  :: GV   !< Vertical grid structure
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(in) :: e !< Interface height [Z ~> m].
+  type(RealArray_t),                    intent(in)  :: e_a !< Interface height [Z ~> m].
   type(PressureForce_tv_type),          intent(in)  :: tv_a !< Thermodynamic variables
   type(unit_scale_type),                intent(in)  :: US   !< A dimensional unit scaling type
   real,                                 intent(in)  :: Rho0 !< The "Boussinesq" ocean density [R ~> kg m-3].
   real,                                 intent(in)  :: GFS_scale !< Ratio between gravity applied to top
                                                             !! interface and the gravitational acceleration of
                                                             !! the planet [nondim]. Usually this ratio is 1.
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                                        intent(out) :: pbce !< The baroclinic pressure anomaly in each layer due
+  type(RealArray_t),                    intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each layer due
                                                             !! to free surface height anomalies
                                                             !! [L2 T-2 H-1 ~> m s-2].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                              optional, intent(in)  :: rho_star !< The layer densities (maybe compressibility
+  type(RealArray_t),          optional, intent(in)  :: rho_star_a !< The layer densities (maybe compressibility
                                                             !! compensated), times g/rho_0 [L2 Z-1 T-2 ~> m s-2].
   integer, intent(in) :: nkblock !< The number of vertical levels in each block for the variable density
                                  !! near-surface layer.  This is needed to determine whether rho_star is
@@ -864,6 +866,9 @@ subroutine Set_pbce_Bouss(e, tv_a, G, GV, US, Rho0, GFS_scale, pbce, rho_star, n
   real, dimension(:,:,:), pointer :: &
     T, &        ! The potential temperature in tv_a [C ~> degC].
     S           ! The salinity in tv_a [S ~> ppt].
+  real, dimension(:,:,:), contiguous, pointer :: e ! e_a viewed as an array [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: rho_star ! rho_star_a viewed as an array [L2 Z-1 T-2 ~> m s-2]
   logical :: use_EOS         ! If true, density is calculated from T & S using
                              ! an equation of state.
   real :: dz_neglect         ! A vertical distance that is so small it is usually lost
@@ -878,10 +883,14 @@ subroutine Set_pbce_Bouss(e, tv_a, G, GV, US, Rho0, GFS_scale, pbce, rho_star, n
   nullify(T, S)
   if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
   if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
+  call e_a%view(e)
+  call pbce_a%view(pbce)
+  nullify(rho_star)
+  if (present(rho_star_a)) call rho_star_a%view(rho_star)
   dz_neglect = GV%dZ_subroundoff
 
   if (use_EOS) then
-    if (present(rho_star)) then
+    if (present(rho_star_a)) then
       do concurrent (j=Jsq:Jeq+1)
         do concurrent (i=Isq:Ieq+1)
           Ihtot(i,j) = GV%H_to_Z / ((e(i,j,1) - e(i,j,nz+1)) + dz_neglect)
@@ -961,19 +970,19 @@ end subroutine Set_pbce_Bouss
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the column mass.
-subroutine Set_pbce_nonBouss(p, tv_a, G, GV, US, GFS_scale, pbce, alpha_star)
+subroutine Set_pbce_nonBouss(p_a, tv_a, G, GV, US, GFS_scale, pbce_a, alpha_star_a)
   type(ocean_grid_type),                intent(in)  :: G  !< Ocean grid structure
   type(verticalGrid_type),              intent(in)  :: GV !< Vertical grid structure
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1), intent(in) :: p !< Interface pressures [R L2 T-2 ~> Pa].
+  type(RealArray_t),                    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
   type(PressureForce_tv_type),          intent(in)  :: tv_a !< Thermodynamic variables
   type(unit_scale_type),                intent(in)  :: US !< A dimensional unit scaling type
   real,                                 intent(in)  :: GFS_scale !< Ratio between gravity applied to top
                                                           !! interface and the gravitational acceleration of
                                                           !! the planet [nondim]. Usually this ratio is 1.
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(out) :: pbce !< The baroclinic pressure anomaly in each
+  type(RealArray_t),                    intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each
                                                           !! layer due to free surface height anomalies
                                                           !! [L2 H-1 T-2 ~> m4 kg-1 s-2].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(in) :: alpha_star !< The layer specific volumes
+  type(RealArray_t),          optional, intent(in)  :: alpha_star_a !< The layer specific volumes
                                                           !! (maybe compressibility compensated) [R-1 ~> m3 kg-1].
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G)) :: &
@@ -994,6 +1003,9 @@ subroutine Set_pbce_nonBouss(p, tv_a, G, GV, US, GFS_scale, pbce, alpha_star)
   real, dimension(:,:,:), pointer :: &
     T, &        ! The potential temperature in tv_a [C ~> degC].
     S           ! The salinity in tv_a [S ~> ppt].
+  real, dimension(:,:,:), contiguous, pointer :: p ! p_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), contiguous, pointer :: pbce ! pbce_a viewed as an array [L2 H-1 T-2 ~> m4 kg-1 s-2]
+  real, dimension(:,:,:), contiguous, pointer :: alpha_star ! alpha_star_a viewed as an array [R-1 ~> m3 kg-1]
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
   integer, dimension(2) :: EOSdom ! The computational domain for the equation of state
   integer :: Isq, Ieq, Jsq, Jeq, nz, i, j, k
@@ -1005,12 +1017,16 @@ subroutine Set_pbce_nonBouss(p, tv_a, G, GV, US, GFS_scale, pbce, alpha_star)
   nullify(T, S)
   if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
   if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
+  call p_a%view(p)
+  call pbce_a%view(pbce)
+  nullify(alpha_star)
+  if (present(alpha_star_a)) call alpha_star_a%view(alpha_star)
 
   dP_dH = GV%g_Earth * GV%H_to_RZ
   dp_neglect = GV%g_Earth * GV%H_to_RZ * GV%H_subroundoff
 
   if (use_EOS) then
-    if (present(alpha_star)) then
+    if (present(alpha_star_a)) then
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1
         do i=Isq,Ieq+1

@@ -411,7 +411,7 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
   real :: alpha_anom         ! The in-situ specific volume, averaged over a
                              ! layer, less alpha_ref [R-1 ~> m3 kg-1].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  real, dimension(:,:,:), pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m4 s-2 kg-1]
+  type(RealArray_t) :: p_a ! A copy of p passed to set_pbce_nonBouss
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -480,9 +480,8 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
   call T_b_a%view(T_b)
   call S_t_a%view(S_t)
   call S_b_a%view(S_b)
-  nullify(p_atm, pbce, eta)
+  nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
-  if (pbce_a%associated()) call pbce_a%view(pbce)
   if (eta_a%associated()) call eta_a%view(eta)
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv_a%eqn_of_state)
@@ -1074,7 +1073,9 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
   endif
 
   if (pbce_a%associated()) then
-    call set_pbce_nonBouss(p, tv_use, G, GV, US, CS%GFS_scale, pbce)
+    call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
+    call set_pbce_nonBouss(p_a, tv_use, G, GV, US, CS%GFS_scale, pbce_a)
+    call p_a%free()
   endif
 
   if (eta_a%associated()) then
@@ -1295,7 +1296,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   real, parameter :: C1_6 = 1.0/6.0    ! A rational constant [nondim]
   real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  real, dimension(:,:,:), pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m s-2]
+  type(RealArray_t) :: e_a ! A copy of e passed to set_pbce_Bouss
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -1365,9 +1366,8 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   call T_b_a%view(T_b)
   call S_t_a%view(S_t)
   call S_b_a%view(S_b)
-  nullify(p_atm, pbce, eta)
+  nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
-  if (pbce_a%associated()) call pbce_a%view(pbce)
   if (eta_a%associated()) call eta_a%view(eta)
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv_a%eqn_of_state)
@@ -2187,7 +2187,9 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   endif
 
   if (pbce_a%associated()) then
-    call set_pbce_Bouss(e, tv_use, G, GV, US, rho0_set_pbce, CS%GFS_scale, pbce, nkblock=nkblock)
+    call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
+    call set_pbce_Bouss(e_a, tv_use, G, GV, US, rho0_set_pbce, CS%GFS_scale, pbce_a, nkblock=nkblock)
+    call e_a%free()
   endif
 
   !$omp target exit data if (use_EOS) &
