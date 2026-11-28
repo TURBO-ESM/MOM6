@@ -8,7 +8,8 @@
 !> Provides integrals of density
 module MOM_density_integrals
 
-use array_mod,            only : RealArray_t
+use iso_c_binding,        only : c_double
+use array_mod,            only : RealArray_t, RealArray_C
 use MOM_EOS,              only : EOS_type
 use MOM_EOS,              only : EOS_quadrature, EOS_domain
 use MOM_EOS,              only : analytic_int_density_dz
@@ -17,12 +18,14 @@ use MOM_EOS,              only : calculate_density
 use MOM_EOS,              only : calculate_spec_vol
 use MOM_EOS,              only : calculate_specific_vol_derivs
 use MOM_EOS,              only : average_specific_vol
+use MOM_EOS_containers,   only : EOS_C, EOS_to_c, record_EOS
 use MOM_error_handler,    only : MOM_error, FATAL, WARNING, MOM_mesg
 use MOM_hor_index,        only : hor_index_type
 use MOM_string_functions, only : uppercase
 use MOM_variables,        only : thermo_var_ptrs
 use MOM_unit_scaling,     only : unit_scale_type
 use MOM_verticalGrid,     only : verticalGrid_type
+use turbotmp_helperF,     only : io_recorder
 
 implicit none ; private
 
@@ -38,6 +41,7 @@ public int_spec_vol_dp_generic_plm
 public avg_specific_vol
 public find_depth_of_pressure_in_cell
 public diagnose_mass_weight_Z, diagnose_mass_weight_p
+public PressureForce_tv_C, PressureForce_tv_to_c, record_PressureForce_tv
 
 real, parameter :: wt_t(5) = [1.0, 0.75, 0.5, 0.25, 0.0] !< Top weights [nondim]
 real, parameter :: wt_b(5) = [0.0, 0.25, 0.5, 0.75, 1.0] !< Bottom weights [nondim]
@@ -61,6 +65,22 @@ contains
   procedure :: build_from => PressureForce_tv_build_from !< Copy in the associated fields
   procedure :: free       => PressureForce_tv_free       !< Free every allocated field
 end type PressureForce_tv_type
+
+!> bind(C) mirror of PressureForce_tv_type, one RealArray_C per container (same order as
+!! PressureForce_tv_type itself), followed by its scalar and its equation of state.
+type, bind(C) :: PressureForce_tv_C
+  type(RealArray_C) :: T            !< Potential temperature [C ~> degC].
+  type(RealArray_C) :: S            !< Salinity [PSU] or [gSalt/kg], generically [S ~> ppt].
+  type(RealArray_C) :: varT         !< SGS variance of potential temperature [C2 ~> degC2].
+  type(RealArray_C) :: varS         !< SGS variance of salinity [S2 ~> ppt2].
+  type(RealArray_C) :: covarTS      !< SGS covariance of salinity and potential
+                                    !! temperature [C S ~> degC ppt].
+  real(c_double)    :: P_Ref        !<   The coordinate-density reference pressure [R L2 T-2 ~> Pa].
+                                    !! This is the pressure used to calculate Rml from
+                                    !! T and S when eqn_of_state is associated.
+  type(EOS_C)       :: eqn_of_state !< Type that indicates the equation of state to use, with
+                                    !! form_of_EOS = 0 when there is no equation of state.
+end type PressureForce_tv_C
 
 contains
 
@@ -2751,6 +2771,68 @@ subroutine PressureForce_tv_free(this)
   call this%covarTS_a%free()
   this%eqn_of_state => NULL()
 end subroutine PressureForce_tv_free
+
+!> Converts a PressureForce_tv_type to its bind(C) mirror.
+#ifdef _TIM
+function PressureForce_tv_to_c(tv_a) result(cdesc)
+  type(PressureForce_tv_type), target, intent(in) :: tv_a !< Copies of the thermodynamic variables
+                                                          !! used by the PressureForce call tree
+  type(PressureForce_tv_C) :: cdesc !< bind(C) mirror of tv_a
+  cdesc%T = tv_a%T_a%to_c()
+  cdesc%S = tv_a%S_a%to_c()
+  cdesc%varT = tv_a%varT_a%to_c()
+  cdesc%varS = tv_a%varS_a%to_c()
+  cdesc%covarTS = tv_a%covarTS_a%to_c()
+  cdesc%P_Ref = tv_a%P_Ref
+  if (associated(tv_a%eqn_of_state)) then
+    cdesc%eqn_of_state = EOS_to_c(tv_a%eqn_of_state)
+  else
+    cdesc%eqn_of_state%form_of_EOS = 0
+  endif
+end function PressureForce_tv_to_c
+#endif
+
+!> Records the containers, scalar and equation of state of a PressureForce_tv_type in a capture file.
+subroutine record_PressureForce_tv(rec, prefix, tv_a, suffix)
+  type(io_recorder), intent(inout) :: rec    !< The capture file being written
+  character(len=*),  intent(in)    :: prefix !< The start of each record name
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Copies of the thermodynamic variables
+                                                  !! used by the PressureForce call tree
+  character(len=*),  intent(in)    :: suffix !< The end of each value record name, or empty to
+                                             !! record which arrays are allocated, the scalar and
+                                             !! the equation of state
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_T_allocated", tv_a%T_a%associated())
+  elseif (tv_a%T_a%associated()) then
+    call rec%add(prefix//"_T"//suffix, tv_a%T_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_S_allocated", tv_a%S_a%associated())
+  elseif (tv_a%S_a%associated()) then
+    call rec%add(prefix//"_S"//suffix, tv_a%S_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_varT_allocated", tv_a%varT_a%associated())
+  elseif (tv_a%varT_a%associated()) then
+    call rec%add(prefix//"_varT"//suffix, tv_a%varT_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_varS_allocated", tv_a%varS_a%associated())
+  elseif (tv_a%varS_a%associated()) then
+    call rec%add(prefix//"_varS"//suffix, tv_a%varS_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_covarTS_allocated", tv_a%covarTS_a%associated())
+  elseif (tv_a%covarTS_a%associated()) then
+    call rec%add(prefix//"_covarTS"//suffix, tv_a%covarTS_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_P_Ref", tv_a%P_Ref)
+    call rec%add(prefix//"_eqn_of_state_associated", associated(tv_a%eqn_of_state))
+    if (associated(tv_a%eqn_of_state)) call record_EOS(rec, prefix//"_eqn_of_state", tv_a%eqn_of_state)
+  endif
+end subroutine record_PressureForce_tv
 
 end module MOM_density_integrals
 

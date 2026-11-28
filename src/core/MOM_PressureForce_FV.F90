@@ -6,6 +6,7 @@
 !> Finite volume pressure gradient (integrated by quadrature or analytically)
 module MOM_PressureForce_FV
 
+use iso_c_binding, only : c_bool, c_int, c_double
 use MOM_debugging, only : hchksum, uvchksum
 use MOM_diag_mediator, only : post_data, register_diag_field
 use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
@@ -27,6 +28,7 @@ use MOM_density_integrals, only : int_spec_vol_dp_generic_plm
 use MOM_density_integrals, only : int_density_dz_generic_pcm, int_spec_vol_dp_generic_pcm
 use MOM_density_integrals, only : diagnose_mass_weight_Z, diagnose_mass_weight_p
 use MOM_ALE, only : TS_PLM_edge_values, TS_PPM_edge_values, TS_PLM_WLS_edge_values, ALE_CS
+use turbotmp_helperF, only : io_recorder
 
 implicit none ; private
 
@@ -35,6 +37,7 @@ implicit none ; private
 public PressureForce_FV_init
 public PressureForce_FV_Bouss, PressureForce_FV_nonBouss
 public PressureForce_FV_pre, PressureForce_FV_post
+public PF_FV_opts_CS_C, PF_FV_opts_CS_to_c, record_PF_FV_opts_CS
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
@@ -50,9 +53,8 @@ integer, parameter :: default_njblock_plm = 1 !< Default j block size for PLM de
 #endif
 integer, parameter :: default_niblock_plm = 0 !< Default i block size for PLM density integrals [nondim]
 
-!> Finite volume pressure gradient control structure
-type, public :: PressureForce_FV_CS ; private
-  logical :: initialized = .false. !< True if this control structure has been initialized.
+!> Options used by PressureForce_FV_Bouss and PressureForce_FV_nonBouss.
+type, public :: PF_FV_opts_CS
   logical :: calculate_SAL = .false. !< If true, calculate self-attraction and loading.
   logical :: sal_use_bpa = .false. !< If true, use bottom pressure anomaly instead of SSH
                                    !! to calculate SAL.
@@ -62,9 +64,6 @@ type, public :: PressureForce_FV_CS ; private
   logical :: rho_ref_bug    !< If true, recover a bug that mixes GV%Rho0 and CS%rho_ref in Boussinesq mode.
   real    :: GFS_scale      !< A scaling of the surface pressure gradients to
                             !! allow the use of a reduced gravity model [nondim].
-  type(time_type), pointer :: Time !< A pointer to the ocean model's clock.
-  type(diag_ctrl), pointer :: diag !< A structure that is used to regulate the
-                            !! timing of diagnostic output.
   integer :: MassWghtInterp !< A flag indicating whether and how to use mass weighting in T/S interpolation
   logical :: correction_intxpa !< If true, apply a correction to the value of intxpa at a selected
                             !! interface under ice, using matching at the end values along with a
@@ -83,18 +82,13 @@ type, public :: PressureForce_FV_CS ; private
   logical :: use_inaccurate_pgf_rho_anom !< If true, uses the older and less accurate
                             !! method to calculate density anomalies, as used prior to
                             !! March 2018.
-  logical :: boundary_extrap !< Indicate whether high-order boundary
-                            !! extrapolation should be used within boundary cells
-
   logical :: reconstruct    !< If true, polynomial profiles of T & S will be
                             !! reconstructed and used in the integrals for the
                             !! finite volume pressure gradient calculation.
                             !! The default depends on whether regridding is being used.
-
   integer :: Recon_Scheme   !< Order of the polynomial of the reconstruction of T & S
                             !! for the finite volume pressure gradient calculation.
                             !! By the default (1) is for a piecewise linear method
-
   logical :: debug          !< If true, write verbose checksums for debugging purposes.
   logical :: use_SSH_in_Z0p !< If true, adjust the height at which the pressure used in the
                             !! equation of state is 0 to account for the displacement of the sea
@@ -103,6 +97,86 @@ type, public :: PressureForce_FV_CS ; private
   logical :: bq_sal_tides = .false. !< If true, use an alternative method for SAL and tides
                                     !! in Boussinesq mode
   integer :: tides_answer_date = 99991231 !< Recover old answers with tides
+  integer :: nkblock      !< Vertical block size for PLM density integrals [nondim]
+  integer :: niblock_plm  !< i-tile size for PLM density integrals, 0 = full domain [nondim]
+  integer :: njblock_plm  !< j-tile size for PLM density integrals, 0 = full domain [nondim]
+  logical :: do_MassWt_diag = .false. !< If true, the MassWt_u or MassWt_v diagnostic is requested.
+  logical :: do_e_tide_diag = .false. !< If true, the e_tidal diagnostic is requested.
+  logical :: do_e_sal_diag = .false. !< If true, the e_sal diagnostic is requested.
+  logical :: do_p_stanley_diag = .false. !< If true, the p_stanley diagnostic is requested.
+  logical :: do_rho_pgf_diag = .false. !< If true, the rho_pgf diagnostic is requested.
+  logical :: do_rho_stanley_pgf_diag = .false. !< If true, the rho_stanley_pgf diagnostic is requested.
+end type PF_FV_opts_CS
+
+!> bind(C) mirror of PF_FV_opts_CS, field-for-field, same order.
+type, bind(C) :: PF_FV_opts_CS_C
+  logical(c_bool) :: calculate_SAL               !< If true, calculate self-attraction and loading.
+  logical(c_bool) :: sal_use_bpa                 !< If true, use bottom pressure anomaly instead of SSH
+                                                 !! to calculate SAL.
+  logical(c_bool) :: tides                       !< If true, apply tidal momentum forcing.
+  real(c_double)  :: rho_ref                     !< The reference density that is subtracted off when calculating
+                                                 !! pressure gradient forces [R ~> kg m-3].
+  logical(c_bool) :: rho_ref_bug                 !< If true, recover a bug that mixes GV%Rho0 and CS%rho_ref in
+                                                 !! Boussinesq mode.
+  real(c_double)  :: GFS_scale                   !< A scaling of the surface pressure gradients to
+                                                 !! allow the use of a reduced gravity model [nondim].
+  integer(c_int)  :: MassWghtInterp              !< A flag indicating whether and how to use mass weighting in T/S
+                                                 !! interpolation
+  logical(c_bool) :: correction_intxpa           !< If true, apply a correction to the value of intxpa at a selected
+                                                 !! interface under ice, using matching at the end values along with a
+                                                 !! 5-point quadrature integral of the hydrostatic pressure or height
+                                                 !! changes along that interface.  The selected interface is either at
+                                                 !! the ocean's surface or in the interior, depending on
+                                                 !! reset_intxpa_integral.
+  logical(c_bool) :: reset_intxpa_integral       !< If true and the surface displacement between adjacent cells exceeds
+                                                 !! the vertical grid spacing, reset intxpa at the interface below a
+                                                 !! trusted interior cell.  (This often applies in ice shelf cavities.)
+  logical(c_bool) :: MassWghtInterpVanOnly       !< If true, don't do mass weighting of T/S interpolation unless
+                                                 !! vanished
+  logical(c_bool) :: reset_intxpa_flattest       !< If true, use flattest interface rather than top for reset integral
+                                                 !! in cases where no best nonvanished interface
+  real(c_double)  :: h_nonvanished               !< A minimal layer thickness that indicates that a layer is thick
+                                                 !! enough to usefully reestimate the pressure integral across the
+                                                 !! interface below it [H ~> m or kg m-2]
+  logical(c_bool) :: use_inaccurate_pgf_rho_anom !< If true, uses the older and less accurate
+                                                 !! method to calculate density anomalies, as used prior to
+                                                 !! March 2018.
+  logical(c_bool) :: reconstruct                 !< If true, polynomial profiles of T & S will be
+                                                 !! reconstructed and used in the integrals for the
+                                                 !! finite volume pressure gradient calculation.
+                                                 !! The default depends on whether regridding is being used.
+  integer(c_int)  :: Recon_Scheme                !< Order of the polynomial of the reconstruction of T & S
+                                                 !! for the finite volume pressure gradient calculation.
+                                                 !! By the default (1) is for a piecewise linear method
+  logical(c_bool) :: debug                       !< If true, write verbose checksums for debugging purposes.
+  logical(c_bool) :: use_SSH_in_Z0p              !< If true, adjust the height at which the pressure used in the
+                                                 !! equation of state is 0 to account for the displacement of the sea
+                                                 !! surface including adjustments for atmospheric or sea-ice pressure.
+  logical(c_bool) :: use_stanley_pgf             !< If true, turn on Stanley parameterization in the PGF
+  logical(c_bool) :: bq_sal_tides                !< If true, use an alternative method for SAL and tides
+                                                 !! in Boussinesq mode
+  integer(c_int)  :: tides_answer_date           !< Recover old answers with tides
+  integer(c_int)  :: nkblock                     !< Vertical block size for PLM density integrals [nondim]
+  integer(c_int)  :: niblock_plm                 !< i-tile size for PLM density integrals, 0 = full domain [nondim]
+  integer(c_int)  :: njblock_plm                 !< j-tile size for PLM density integrals, 0 = full domain [nondim]
+  logical(c_bool) :: do_MassWt_diag              !< If true, the MassWt_u or MassWt_v diagnostic is requested.
+  logical(c_bool) :: do_e_tide_diag              !< If true, the e_tidal diagnostic is requested.
+  logical(c_bool) :: do_e_sal_diag               !< If true, the e_sal diagnostic is requested.
+  logical(c_bool) :: do_p_stanley_diag           !< If true, the p_stanley diagnostic is requested.
+  logical(c_bool) :: do_rho_pgf_diag             !< If true, the rho_pgf diagnostic is requested.
+  logical(c_bool) :: do_rho_stanley_pgf_diag     !< If true, the rho_stanley_pgf diagnostic is requested.
+end type PF_FV_opts_CS_C
+
+!> Finite volume pressure gradient control structure
+type, public :: PressureForce_FV_CS ; private
+  logical :: initialized = .false. !< True if this control structure has been initialized.
+  type(PF_FV_opts_CS), public :: PF_FV_opts_CS !< Options used by PressureForce_FV_Bouss and
+                            !! PressureForce_FV_nonBouss
+  type(time_type), pointer, public :: Time !< A pointer to the ocean model's clock.
+  type(diag_ctrl), pointer :: diag !< A structure that is used to regulate the
+                            !! timing of diagnostic output.
+  logical :: boundary_extrap !< Indicate whether high-order boundary
+                            !! extrapolation should be used within boundary cells
   integer :: id_e_tide = -1 !< Diagnostic identifier
   integer :: id_e_tidal_eq = -1 !< Diagnostic identifier
   integer :: id_e_tidal_sal = -1 !< Diagnostic identifier
@@ -116,14 +190,83 @@ type, public :: PressureForce_FV_CS ; private
   integer :: id_sal_v = -1 !< Diagnostic identifier
   integer :: id_tides_u = -1 !< Diagnostic identifier
   integer :: id_tides_v = -1 !< Diagnostic identifier
-  integer :: nkblock      !< Vertical block size for PLM density integrals [nondim]
-  integer :: niblock_plm  !< i-tile size for PLM density integrals, 0 = full domain [nondim]
-  integer :: njblock_plm  !< j-tile size for PLM density integrals, 0 = full domain [nondim]
-  type(SAL_CS), pointer :: SAL_CSp => NULL() !< SAL control structure
-  type(tidal_forcing_CS), pointer :: tides_CSp => NULL() !< Tides control structure
+  type(SAL_CS), pointer, public :: SAL_CSp => NULL() !< SAL control structure
+  type(tidal_forcing_CS), pointer, public :: tides_CSp => NULL() !< Tides control structure
 end type PressureForce_FV_CS
 
 contains
+
+!> Converts a PF_FV_opts_CS to its bind(C) mirror.
+function PF_FV_opts_CS_to_c(opts) result(cdesc)
+  type(PF_FV_opts_CS), intent(in) :: opts !< Options to convert
+  type(PF_FV_opts_CS_C) :: cdesc !< bind(C) mirror of opts
+  cdesc%calculate_SAL = opts%calculate_SAL
+  cdesc%sal_use_bpa = opts%sal_use_bpa
+  cdesc%tides = opts%tides
+  cdesc%rho_ref = opts%rho_ref
+  cdesc%rho_ref_bug = opts%rho_ref_bug
+  cdesc%GFS_scale = opts%GFS_scale
+  cdesc%MassWghtInterp = opts%MassWghtInterp
+  cdesc%correction_intxpa = opts%correction_intxpa
+  cdesc%reset_intxpa_integral = opts%reset_intxpa_integral
+  cdesc%MassWghtInterpVanOnly = opts%MassWghtInterpVanOnly
+  cdesc%reset_intxpa_flattest = opts%reset_intxpa_flattest
+  cdesc%h_nonvanished = opts%h_nonvanished
+  cdesc%use_inaccurate_pgf_rho_anom = opts%use_inaccurate_pgf_rho_anom
+  cdesc%reconstruct = opts%reconstruct
+  cdesc%Recon_Scheme = opts%Recon_Scheme
+  cdesc%debug = opts%debug
+  cdesc%use_SSH_in_Z0p = opts%use_SSH_in_Z0p
+  cdesc%use_stanley_pgf = opts%use_stanley_pgf
+  cdesc%bq_sal_tides = opts%bq_sal_tides
+  cdesc%tides_answer_date = opts%tides_answer_date
+  cdesc%nkblock = opts%nkblock
+  cdesc%niblock_plm = opts%niblock_plm
+  cdesc%njblock_plm = opts%njblock_plm
+  cdesc%do_MassWt_diag = opts%do_MassWt_diag
+  cdesc%do_e_tide_diag = opts%do_e_tide_diag
+  cdesc%do_e_sal_diag = opts%do_e_sal_diag
+  cdesc%do_p_stanley_diag = opts%do_p_stanley_diag
+  cdesc%do_rho_pgf_diag = opts%do_rho_pgf_diag
+  cdesc%do_rho_stanley_pgf_diag = opts%do_rho_stanley_pgf_diag
+end function PF_FV_opts_CS_to_c
+
+!> Records the members of a PF_FV_opts_CS in a capture file, with names starting with prefix.
+subroutine record_PF_FV_opts_CS(rec, prefix, opts)
+  type(io_recorder),  intent(inout) :: rec    !< The capture file being written
+  character(len=*),   intent(in)    :: prefix !< The start of each record name
+  type(PF_FV_opts_CS), intent(in)    :: opts   !< The options to record
+
+  call rec%add(prefix//"_calculate_SAL", opts%calculate_SAL)
+  call rec%add(prefix//"_sal_use_bpa", opts%sal_use_bpa)
+  call rec%add(prefix//"_tides", opts%tides)
+  call rec%add(prefix//"_rho_ref", opts%rho_ref)
+  call rec%add(prefix//"_rho_ref_bug", opts%rho_ref_bug)
+  call rec%add(prefix//"_GFS_scale", opts%GFS_scale)
+  call rec%add(prefix//"_MassWghtInterp", opts%MassWghtInterp)
+  call rec%add(prefix//"_correction_intxpa", opts%correction_intxpa)
+  call rec%add(prefix//"_reset_intxpa_integral", opts%reset_intxpa_integral)
+  call rec%add(prefix//"_MassWghtInterpVanOnly", opts%MassWghtInterpVanOnly)
+  call rec%add(prefix//"_reset_intxpa_flattest", opts%reset_intxpa_flattest)
+  call rec%add(prefix//"_h_nonvanished", opts%h_nonvanished)
+  call rec%add(prefix//"_use_inaccurate_pgf_rho_anom", opts%use_inaccurate_pgf_rho_anom)
+  call rec%add(prefix//"_reconstruct", opts%reconstruct)
+  call rec%add(prefix//"_Recon_Scheme", opts%Recon_Scheme)
+  call rec%add(prefix//"_debug", opts%debug)
+  call rec%add(prefix//"_use_SSH_in_Z0p", opts%use_SSH_in_Z0p)
+  call rec%add(prefix//"_use_stanley_pgf", opts%use_stanley_pgf)
+  call rec%add(prefix//"_bq_sal_tides", opts%bq_sal_tides)
+  call rec%add(prefix//"_tides_answer_date", opts%tides_answer_date)
+  call rec%add(prefix//"_nkblock", opts%nkblock)
+  call rec%add(prefix//"_niblock_plm", opts%niblock_plm)
+  call rec%add(prefix//"_njblock_plm", opts%njblock_plm)
+  call rec%add(prefix//"_do_MassWt_diag", opts%do_MassWt_diag)
+  call rec%add(prefix//"_do_e_tide_diag", opts%do_e_tide_diag)
+  call rec%add(prefix//"_do_e_sal_diag", opts%do_e_sal_diag)
+  call rec%add(prefix//"_do_p_stanley_diag", opts%do_p_stanley_diag)
+  call rec%add(prefix//"_do_rho_pgf_diag", opts%do_rho_pgf_diag)
+  call rec%add(prefix//"_do_rho_stanley_pgf_diag", opts%do_rho_stanley_pgf_diag)
+end subroutine record_PF_FV_opts_CS
 
 !> \brief Non-Boussinesq analytically-integrated finite volume form of pressure gradient
 !!
@@ -134,9 +277,9 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
-                                     e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, &
-                                     T_t, T_b, S_t, S_b, pbce, eta)
+subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, tides_CSp, Time, ALE_CSp, ADp, &
+                                     p_atm, e_tidal_eq, e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, &
+                                     MassWt_v, T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -144,7 +287,10 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
   type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
-  type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
+  type(PF_FV_opts_CS),                        intent(in)  :: CS  !< Finite volume PGF options
+  type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
+  type(tidal_forcing_CS),                     pointer     :: tides_CSp !< Tides control structure
+  type(time_type),                            pointer     :: Time !< A pointer to the ocean model's clock.
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
@@ -318,7 +464,7 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
   I_gEarth = 1.0 / GV%g_Earth
   p_nonvanished = GV%g_Earth*GV%H_to_RZ*CS%h_nonvanished
 
-  if ((CS%id_MassWt_u > 0) .or. (CS%id_MassWt_v > 0)) then
+  if (CS%do_MassWt_diag) then
     MassWt_u(:,:,:) = 0.0 ; MassWt_v(:,:,:) = 0.0
   endif
 
@@ -405,7 +551,7 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
                                MassWghtInterp=CS%MassWghtInterp, &
                                MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
       endif
-      if ((CS%id_MassWt_u > 0) .or. (CS%id_MassWt_v > 0)) &
+      if (CS%do_MassWt_diag) &
         call diagnose_mass_weight_p(p(:,:,K), p(:,:,K+1), p(:,:,nz+1), p(:,:,1), dp_neglect, CS%MassWghtInterp, &
                                     G%HI, MassWt_u(:,:,k), MassWt_v(:,:,k), &
                                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
@@ -450,7 +596,7 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = p(i,j,nz+1)
       enddo ; enddo
-      call calc_SAL(pbot, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+      call calc_SAL(pbot, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -458,7 +604,7 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
-      call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+      call calc_SAL(SSH, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
     endif
 
     ! This gives new answers after the change of separating SAL from tidal forcing module.
@@ -479,8 +625,8 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
       enddo ; enddo
     else  ! This block recreates older answers with tides.
       if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
-      call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
-                                     G, US, CS%tides_CSp)
+      call calc_tidal_forcing_legacy(Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
+                                     G, US, tides_CSp)
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         za(i,j,1) = za(i,j,1) - GV%g_Earth * e_sal_and_tide(i,j)
@@ -912,14 +1058,14 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, 
   endif
 
   ! Diagnostics for tidal forcing and SAL height anomaly
-  if (CS%id_e_tide>0) then
+  if (CS%do_e_tide_diag) then
     ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
     ! New diagnostics are given for each individual field.
     if (CS%tides_answer_date>20230630) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e_sal_and_tide(i,j) = e_sal(i,j) + e_tidal_eq(i,j) + e_tidal_sal(i,j)
     enddo ; enddo ; endif
   endif
-  if (CS%id_e_sal>0) e_sal_diag(:,:) = e_sal(:,:)
+  if (CS%do_e_sal_diag) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
   if (CS%calculate_SAL .and. (associated(ADp%sal_u) .or. associated(ADp%sal_v))) then
@@ -954,9 +1100,9 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
-                                  e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
-                                  rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
+subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE_CSp, ADp, p_atm, e_sal, &
+                                  e_tidal_eq, e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, &
+                                  p_stanley, rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -964,7 +1110,8 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
   type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
-  type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
+  type(PF_FV_opts_CS),                        intent(in)  :: CS  !< Finite volume PGF options
+  type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
@@ -1175,7 +1322,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
     I_g_rho = 1.0 / (GV%rho0 * GV%g_Earth)
   endif
 
-  if ((CS%id_MassWt_u > 0) .or. (CS%id_MassWt_v > 0)) then
+  if (CS%do_MassWt_diag) then
     MassWt_u(:,:,:) = 0.0 ; MassWt_v(:,:,:) = 0.0
   endif
 
@@ -1313,7 +1460,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
 
   if (use_EOS) then
     !$omp target update from(e) if( (use_ALE .and. CS%Recon_Scheme == 2) .or. &
-    !$omp                           (CS%id_MassWt_u > 0) .or. (CS%id_MassWt_v > 0))
+    !$omp                           CS%do_MassWt_diag)
 
     ! The following routine computes the integrals that are needed to
     ! calculate the pressure gradient force. Linear profiles for T and S are
@@ -1359,7 +1506,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
           intz_dpa(i,j,k) = intz_dpa(i,j,k)*GV%Z_to_H
         enddo
       endif
-      if ((CS%id_MassWt_u > 0) .or. (CS%id_MassWt_v > 0)) then
+      if (CS%do_MassWt_diag) then
         do k=kstart,kend
         call diagnose_mass_weight_Z(e(:,:,K), e(:,:,K+1), G%bathyT, e(:,:,1), dz_neglect, CS%MassWghtInterp, &
                                     G%HI, MassWt_u(:,:,k), MassWt_v(:,:,k), &
@@ -1402,7 +1549,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = pa(i,j,nz+1) - GxRho_ref * (e(i,j,nz+1) - G%Z_ref)
       enddo ; enddo
-      call calc_SAL(pbot, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+      call calc_SAL(pbot, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -1410,7 +1557,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
-      call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+      call calc_SAL(SSH, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
     endif
     if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
       !$OMP parallel do default(shared)
@@ -2009,7 +2156,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
     ! Calculated diagnostics related to the Stanley parameterization
     zeros(:) = 0.0
     EOSdom_h(:) = EOS_domain(G%HI)
-    if ((CS%id_p_stanley>0) .or. (CS%id_rho_pgf>0) .or. (CS%id_rho_stanley_pgf>0)) then
+    if (CS%do_p_stanley_diag .or. CS%do_rho_pgf_diag .or. CS%do_rho_stanley_pgf_diag) then
       ! Find the pressure at the mid-point of each layer.
       H_to_RL2_T2 = GV%g_Earth*GV%H_to_RZ
       if (use_p_atm) then
@@ -2025,13 +2172,13 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
         p_stanley(i,j,k) = p_stanley(i,j,k-1) + 0.5*(h(i,j,k-1) + h(i,j,k)) * H_to_RL2_T2
       enddo ; enddo ; enddo
     endif
-    if (CS%id_rho_pgf>0) then
+    if (CS%do_rho_pgf_diag) then
       do k=1,nz ; do j=js,je
         call calculate_density(T(:,j,k), S(:,j,k), p_stanley(:,j,k), zeros, &
                                zeros, zeros, rho_pgf(:,j,k), tv_a%eqn_of_state, EOSdom_h)
       enddo ; enddo
     endif
-    if (CS%id_rho_stanley_pgf>0) then
+    if (CS%do_rho_stanley_pgf_diag) then
       do k=1,nz ; do j=js,je
         call calculate_density(T(:,j,k), S(:,j,k), p_stanley(:,j,k), varT(:,j,k), &
                                zeros, zeros, rho_stanley_pgf(:,j,k), tv_a%eqn_of_state, EOSdom_h)
@@ -2040,14 +2187,14 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp
   endif
 
   ! Diagnostics for tidal forcing and SAL height anomaly
-  if (CS%id_e_tide>0) then
+  if (CS%do_e_tide_diag) then
     ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
     ! New diagnostics are given for each individual field.
     if (CS%tides_answer_date>20230630) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e_sal_and_tide(i,j) = e_sal(i,j) + e_tidal_eq(i,j) + e_tidal_sal(i,j)
     enddo ; enddo ; endif
   endif
-  if (CS%id_e_sal>0) e_sal_diag(:,:) = e_sal(:,:)
+  if (CS%do_e_sal_diag) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
   if (CS%calculate_SAL .and. ((associated(ADp%sal_u) .or. associated(ADp%sal_v)))) then
@@ -2146,14 +2293,14 @@ subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq
 
   use_EOS = associated(tv%eqn_of_state)
   use_ALE = .false.
-  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+  if (associated(ALE_CSp)) use_ALE = CS%PF_FV_opts_CS%reconstruct .and. use_EOS
 
   if (GV%Boussinesq) then
     if (.not.CS%initialized) call MOM_error(FATAL, &
          "MOM_PressureForce_FV_Bouss: Module must be initialized before it is used.")
 
     ! Calculate and add SAL geopotential anomaly to interface height (old answers)
-    if (CS%calculate_SAL .and. CS%tides_answer_date<=20250131) then
+    if (CS%PF_FV_opts_CS%calculate_SAL .and. CS%PF_FV_opts_CS%tides_answer_date<=20250131) then
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1
         do i=Isq,Ieq+1
@@ -2167,38 +2314,38 @@ subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq
     endif
 
     ! Calculate and add tidal geopotential anomaly to interface height (old answers)
-    if (CS%tides .and. CS%tides_answer_date<=20250131) then
-      if (CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
+    if (CS%PF_FV_opts_CS%tides .and. CS%PF_FV_opts_CS%tides_answer_date<=20250131) then
+      if (CS%PF_FV_opts_CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
         call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
       else  ! answers_date before 20230701
-        if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
+        if (.not.CS%PF_FV_opts_CS%calculate_SAL) e_sal(:,:) = 0.0
         call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
                                        G, US, CS%tides_CSp)
       endif
     endif
 
     ! Calculate and add tidal geopotential anomaly to interface height (new answers)
-    if (CS%tides .and. CS%tides_answer_date>20250131) then
+    if (CS%PF_FV_opts_CS%tides .and. CS%PF_FV_opts_CS%tides_answer_date>20250131) then
       call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
     endif
   else
     if (.not.CS%initialized) call MOM_error(FATAL, &
          "MOM_PressureForce_FV_nonBouss: Module must be initialized before it is used.")
 
-    if (CS%use_stanley_pgf) call MOM_error(FATAL, &
+    if (CS%PF_FV_opts_CS%use_stanley_pgf) call MOM_error(FATAL, &
          "MOM_PressureForce_FV_nonBouss: The Stanley parameterization is not yet "//&
          "implemented in non-Boussinesq mode.")
 
     if (use_EOS .and. use_ALE) then
-      if ( CS%Recon_Scheme == 2 ) then
+      if ( CS%PF_FV_opts_CS%Recon_Scheme == 2 ) then
         call MOM_error(FATAL, "PressureForce_FV_nonBouss: "//&
                        "int_spec_vol_dp_generic_ppm does not exist yet.")
       endif
     endif
 
     ! Calculate and add tidal geopotential height anomaly to interface height.
-    if (CS%tides) then
-      if ((CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq)) then
+    if (CS%PF_FV_opts_CS%tides) then
+      if ((CS%PF_FV_opts_CS%tides_answer_date>20230630) .or. (.not.GV%semi_Boussinesq)) then
         call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
       endif
     endif
@@ -2208,11 +2355,11 @@ subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq
   ! and temperature across each layer. The subscripts 't' and 'b' refer
   ! to top and bottom values within each layer (these are the only degrees
   ! of freedom needed to know the linear profile).
-  if ( use_ALE .and. (CS%Recon_Scheme == 1) ) then
+  if ( use_ALE .and. (CS%PF_FV_opts_CS%Recon_Scheme == 1) ) then
     call TS_PLM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
-  elseif ( use_ALE .and. (CS%Recon_Scheme == 2) ) then
+  elseif ( use_ALE .and. (CS%PF_FV_opts_CS%Recon_Scheme == 2) ) then
     call TS_PPM_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h, CS%boundary_extrap)
-  elseif ( use_ALE .and. (CS%Recon_Scheme == 3) ) then
+  elseif ( use_ALE .and. (CS%PF_FV_opts_CS%Recon_Scheme == 3) ) then
       call TS_PLM_WLS_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h)
   endif
 
@@ -2249,7 +2396,7 @@ subroutine PressureForce_FV_post(G, GV, CS, ADp, e_sal, e_tidal_eq, e_tidal_sal,
     rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
                              !! in Stanley parameterization.
 
-  if (CS%use_stanley_pgf) then
+  if (CS%PF_FV_opts_CS%use_stanley_pgf) then
     if (CS%id_p_stanley>0) call post_data(CS%id_p_stanley, p_stanley, CS%diag)
     if (CS%id_rho_pgf>0) then
       call post_data(CS%id_rho_pgf, rho_pgf, CS%diag)
@@ -2275,12 +2422,12 @@ subroutine PressureForce_FV_post(G, GV, CS, ADp, e_sal, e_tidal_eq, e_tidal_sal,
   if (CS%id_e_tidal_sal>0) call post_data(CS%id_e_tidal_sal, e_tidal_sal, CS%diag)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
-  if (CS%calculate_SAL .and. ((associated(ADp%sal_u) .or. associated(ADp%sal_v)))) then
+  if (CS%PF_FV_opts_CS%calculate_SAL .and. ((associated(ADp%sal_u) .or. associated(ADp%sal_v)))) then
     if (CS%id_sal_u>0) call post_data(CS%id_sal_u, ADp%sal_u, CS%diag)
     if (CS%id_sal_v>0) call post_data(CS%id_sal_v, ADp%sal_v, CS%diag)
   endif
 
-  if (CS%tides .and. ((associated(ADp%tides_u) .or. associated(ADp%tides_v)))) then
+  if (CS%PF_FV_opts_CS%tides .and. ((associated(ADp%tides_u) .or. associated(ADp%tides_v)))) then
     if (CS%id_tides_u>0) call post_data(CS%id_tides_u, ADp%tides_u, CS%diag)
     if (CS%id_tides_v>0) call post_data(CS%id_tides_v, ADp%tides_v, CS%diag)
   endif
@@ -2329,43 +2476,43 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
 
   mdl = "MOM_PressureForce_FV"
   call log_version(param_file, mdl, version, "")
-  call get_param(param_file, mdl, "DEBUG", CS%debug, &
+  call get_param(param_file, mdl, "DEBUG", CS%PF_FV_opts_CS%debug, &
                  "If true, write out verbose debugging data.", &
                  default=.false., debuggingParam=.true., do_not_log=.true.)
-  call get_param(param_file, mdl, "RHO_PGF_REF", CS%rho_ref, &
+  call get_param(param_file, mdl, "RHO_PGF_REF", CS%PF_FV_opts_CS%rho_ref, &
                  "The reference density that is subtracted off when calculating pressure "//&
                  "gradient forces.  Its inverse is subtracted off of specific volumes when "//&
                  "in non-Boussinesq mode.  The default is RHO_0.", &
                  units="kg m-3", default=GV%Rho0*US%R_to_kg_m3, scale=US%kg_m3_to_R)
   call get_param(param_file, mdl, "ENABLE_BUGS_BY_DEFAULT", enable_bugs, &
                  default=.true., do_not_log=.true.)  ! This is logged from MOM.F90.
-  call get_param(param_file, mdl, "RHO_PGF_REF_BUG", CS%rho_ref_bug, &
+  call get_param(param_file, mdl, "RHO_PGF_REF_BUG", CS%PF_FV_opts_CS%rho_ref_bug, &
                  "If true, recover a bug that RHO_0 (the mean seawater density in Boussinesq mode) "//&
                  "and RHO_PGF_REF (the subtracted reference density in finite volume pressure "//&
                  "gradient forces) are incorrectly interchanged in several instances in Boussinesq mode.", &
                  default=enable_bugs)
-  call get_param(param_file, mdl, "TIDES", CS%tides, &
+  call get_param(param_file, mdl, "TIDES", CS%PF_FV_opts_CS%tides, &
                  "If true, apply tidal momentum forcing.", default=.false.)
-  if (CS%tides) then
+  if (CS%PF_FV_opts_CS%tides) then
     call get_param(param_file, mdl, "DEFAULT_ANSWER_DATE", default_answer_date, &
                    "This sets the default value for the various _ANSWER_DATE parameters.", &
                    default=99991231)
-    call get_param(param_file, mdl, "TIDES_ANSWER_DATE", CS%tides_answer_date, "The vintage of "//&
+    call get_param(param_file, mdl, "TIDES_ANSWER_DATE", CS%PF_FV_opts_CS%tides_answer_date, "The vintage of "//&
                    "self-attraction and loading (SAL) and tidal forcing calculations.  Setting "//&
                    "dates before 20230701 recovers old answers (Boussinesq and non-Boussinesq "//&
                    "modes) when SAL is part of the tidal forcing calculation.  The answer "//&
                    "difference is only at bit level and due to a reordered summation.  Setting "//&
                    "dates before 20250201 recovers answers (Boussinesq mode) that interface "//&
                    "heights are modified before pressure force integrals are calculated.", &
-                   default=default_answer_date, do_not_log=(.not.CS%tides))
+                   default=default_answer_date, do_not_log=(.not.CS%PF_FV_opts_CS%tides))
   endif
-  call get_param(param_file, mdl, "CALCULATE_SAL", CS%calculate_SAL, &
-                 "If true, calculate self-attraction and loading.", default=CS%tides)
-  if (CS%calculate_SAL) &
-    call get_param(param_file, '', "SAL_USE_BPA", CS%sal_use_bpa, default=.false., &
+  call get_param(param_file, mdl, "CALCULATE_SAL", CS%PF_FV_opts_CS%calculate_SAL, &
+                 "If true, calculate self-attraction and loading.", default=CS%PF_FV_opts_CS%tides)
+  if (CS%PF_FV_opts_CS%calculate_SAL) &
+    call get_param(param_file, '', "SAL_USE_BPA", CS%PF_FV_opts_CS%sal_use_bpa, default=.false., &
                    do_not_log=.true.)
-  if ((CS%tides .or. CS%calculate_SAL) .and. GV%Boussinesq) &
-    call get_param(param_file, mdl, "BOUSSINESQ_SAL_TIDES", CS%bq_sal_tides, "If true, "//&
+  if ((CS%PF_FV_opts_CS%tides .or. CS%PF_FV_opts_CS%calculate_SAL) .and. GV%Boussinesq) &
+    call get_param(param_file, mdl, "BOUSSINESQ_SAL_TIDES", CS%PF_FV_opts_CS%bq_sal_tides, "If true, "//&
                    "in Boussinesq mode, use an alternative method to include self-attraction "//&
                    "and loading (SAL) and tidal forcings in pressure gradient, in which their "//&
                    "gradients are calculated separately, instead of adding geopotential "//&
@@ -2381,12 +2528,12 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
                  "true, ENABLE_THERMODYNAMICS must be true as well.", &
                  default=use_temperature, do_not_log=.true.)
 
-  call get_param(param_file, mdl, "SSH_IN_EOS_PRESSURE_FOR_PGF", CS%use_SSH_in_Z0p, &
+  call get_param(param_file, mdl, "SSH_IN_EOS_PRESSURE_FOR_PGF", CS%PF_FV_opts_CS%use_SSH_in_Z0p, &
                  "If true, include contributions from the sea surface height in the height-based "//&
                  "pressure used in the equation of state calculations for the Boussinesq pressure "//&
                  "gradient forces, including adjustments for atmospheric or sea-ice pressure.", &
                  default=.false., do_not_log=.not.GV%Boussinesq)
-  if (CS%tides .and. CS%tides_answer_date<=20250131 .and. CS%use_SSH_in_Z0p) &
+  if (CS%PF_FV_opts_CS%tides .and. CS%PF_FV_opts_CS%tides_answer_date<=20250131 .and. CS%PF_FV_opts_CS%use_SSH_in_Z0p) &
     call MOM_error(FATAL, trim(mdl) // ", PressureForce_FV_init: SSH_IN_EOS_PRESSURE_FOR_PGF "//&
                    "needs to be FALSE to recover tide answers before 20250131.")
 
@@ -2407,48 +2554,48 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
                  "when interpolating T/S for integrals near the bathymetry in FV pressure "//&
                  "gradient calculations.", &
                  default=.false., do_not_log=(GV%Boussinesq .or. (.not.useMassWghtInterp)))
-  call get_param(param_file, mdl, "MASS_WEIGHT_IN_PGF_VANISHED_ONLY", CS%MassWghtInterpVanOnly, &
+  call get_param(param_file, mdl, "MASS_WEIGHT_IN_PGF_VANISHED_ONLY", CS%PF_FV_opts_CS%MassWghtInterpVanOnly, &
                  "If true, use mass weighting when interpolating T/S for integrals "//&
                  "only if one side is vanished according to RESET_INTXPA_H_NONVANISHED. ", &
                  default=.false.)
 
-  CS%MassWghtInterp = 0
+  CS%PF_FV_opts_CS%MassWghtInterp = 0
   if (useMassWghtInterp) &
-    CS%MassWghtInterp = ibset(CS%MassWghtInterp, 0) ! Same as CS%MassWghtInterp + 1
+    CS%PF_FV_opts_CS%MassWghtInterp = ibset(CS%PF_FV_opts_CS%MassWghtInterp, 0) ! Same as CS%MassWghtInterp + 1
   if (MassWghtInterpTop) &
-    CS%MassWghtInterp = ibset(CS%MassWghtInterp, 1) ! Same as CS%MassWghtInterp + 2
+    CS%PF_FV_opts_CS%MassWghtInterp = ibset(CS%PF_FV_opts_CS%MassWghtInterp, 1) ! Same as CS%MassWghtInterp + 2
   if ((.not.GV%Boussinesq) .and. MassWghtInterp_NonBous_bug) &
-    CS%MassWghtInterp = ibset(CS%MassWghtInterp, 3) ! Same as CS%MassWghtInterp + 8
+    CS%PF_FV_opts_CS%MassWghtInterp = ibset(CS%PF_FV_opts_CS%MassWghtInterp, 3) ! Same as CS%MassWghtInterp + 8
 
-  call get_param(param_file, mdl, "CORRECTION_INTXPA", CS%correction_intxpa, &
+  call get_param(param_file, mdl, "CORRECTION_INTXPA", CS%PF_FV_opts_CS%correction_intxpa, &
                  "If true, use a correction for surface pressure curvature in intx_pa.", &
                  default=.false., do_not_log=.not.use_EOS)
-  call get_param(param_file, mdl, "RESET_INTXPA_INTEGRAL", CS%reset_intxpa_integral, &
+  call get_param(param_file, mdl, "RESET_INTXPA_INTEGRAL", CS%PF_FV_opts_CS%reset_intxpa_integral, &
                  "If true, reset INTXPA to match pressures at first nonvanished cell. "//&
                  "Includes pressure correction.", default=.false., do_not_log=.not.use_EOS)
-  call get_param(param_file, mdl, "RESET_INTXPA_INTEGRAL_FLATTEST", CS%reset_intxpa_flattest, &
+  call get_param(param_file, mdl, "RESET_INTXPA_INTEGRAL_FLATTEST", CS%PF_FV_opts_CS%reset_intxpa_flattest, &
                  "If true, use flattest interface as reference interface where there is no "//&
                  "better choice for RESET_INTXPA_INTEGRAL. Otherwise, use surface interface.", &
                  default=.false., do_not_log=.not.use_EOS)
   if (.not.use_EOS) then  ! These options do nothing without an equation of state.
-    CS%correction_intxpa = .false.
-    CS%reset_intxpa_integral = .false.
-    CS%reset_intxpa_flattest = .false.
+    CS%PF_FV_opts_CS%correction_intxpa = .false.
+    CS%PF_FV_opts_CS%reset_intxpa_integral = .false.
+    CS%PF_FV_opts_CS%reset_intxpa_flattest = .false.
   endif
-  call get_param(param_file, mdl, "RESET_INTXPA_H_NONVANISHED", CS%h_nonvanished, &
+  call get_param(param_file, mdl, "RESET_INTXPA_H_NONVANISHED", CS%PF_FV_opts_CS%h_nonvanished, &
                  "A minimal layer thickness that indicates that a layer is thick enough to usefully "//&
                  "reestimate the pressure integral across the interface below.", &
-                 default=1.0e-6, units="m", scale=GV%m_to_H, do_not_log=.not.CS%reset_intxpa_integral)
-  call get_param(param_file, mdl, "USE_INACCURATE_PGF_RHO_ANOM", CS%use_inaccurate_pgf_rho_anom, &
+                 default=1.0e-6, units="m", scale=GV%m_to_H, do_not_log=.not.CS%PF_FV_opts_CS%reset_intxpa_integral)
+  call get_param(param_file, mdl, "USE_INACCURATE_PGF_RHO_ANOM", CS%PF_FV_opts_CS%use_inaccurate_pgf_rho_anom, &
                  "If true, use a form of the PGF that uses the reference density "//&
                  "in an inaccurate way. This is not recommended.", default=.false.)
-  call get_param(param_file, mdl, "RECONSTRUCT_FOR_PRESSURE", CS%reconstruct, &
+  call get_param(param_file, mdl, "RECONSTRUCT_FOR_PRESSURE", CS%PF_FV_opts_CS%reconstruct, &
                  "If True, use vertical reconstruction of T & S within "//&
                  "the integrals of the FV pressure gradient calculation. "//&
                  "If False, use the constant-by-layer algorithm. "//&
                  "The default is set by USE_REGRIDDING.", &
                  default=use_ALE )
-  call get_param(param_file, mdl, "PRESSURE_RECONSTRUCTION_SCHEME", CS%Recon_Scheme, &
+  call get_param(param_file, mdl, "PRESSURE_RECONSTRUCTION_SCHEME", CS%PF_FV_opts_CS%Recon_Scheme, &
                  "Order of vertical reconstruction of T/S to use in the "//&
                  "integrals within the FV pressure gradient calculation.\n"//&
                  " 0: PCM or no reconstruction.\n"//&
@@ -2460,22 +2607,22 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
                  "boundary cells is extrapolated, rather than using PCM "//&
                  "in these cells. If true, the same order polynomial is "//&
                  "used as is used for the interior cells.", default=.true.)
-  call get_param(param_file, mdl, "USE_STANLEY_PGF", CS%use_stanley_pgf, &
+  call get_param(param_file, mdl, "USE_STANLEY_PGF", CS%PF_FV_opts_CS%use_stanley_pgf, &
                  "If true, turn on Stanley SGS T variance parameterization "// &
                  "in PGF code.", default=.false.)
-  call get_param(param_file, mdl, "PGF_PLM_NKBLOCK", CS%nkblock, &
+  call get_param(param_file, mdl, "PGF_PLM_NKBLOCK", CS%PF_FV_opts_CS%nkblock, &
                  "Vertical block size for the PLM pressure gradient density integral. "//&
                  "0 processes all layers in a single block.", &
                  default=default_nkblock)
-  call get_param(param_file, mdl, "PGF_PLM_NIBLOCK", CS%niblock_plm, &
+  call get_param(param_file, mdl, "PGF_PLM_NIBLOCK", CS%PF_FV_opts_CS%niblock_plm, &
                  "i-tile size for the PLM pressure gradient density integral. "//&
                  "0 uses the full i compute domain.", &
                  default=default_niblock_plm)
-  call get_param(param_file, mdl, "PGF_PLM_NJBLOCK", CS%njblock_plm, &
+  call get_param(param_file, mdl, "PGF_PLM_NJBLOCK", CS%PF_FV_opts_CS%njblock_plm, &
                  "j-tile size for the PLM pressure gradient density integral. "//&
                  "0 uses the full j compute domain.", &
                  default=default_njblock_plm)
-  if (CS%use_stanley_pgf) then
+  if (CS%PF_FV_opts_CS%use_stanley_pgf) then
     call get_param(param_file, mdl, "STANLEY_COEFF", Stanley_coeff, &
                  "Coefficient correlating the temperature gradient and SGS T variance.", &
                  units="nondim", default=-1.0, do_not_log=.true.)
@@ -2489,7 +2636,7 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
     CS%id_p_stanley = register_diag_field('ocean_model', 'p_stanley', diag%axesTL, &
         Time, 'p in PGF with Stanley correction', 'Pa', conversion=US%RL2_T2_to_Pa)
   endif
-  if (CS%calculate_SAL) then
+  if (CS%PF_FV_opts_CS%calculate_SAL) then
     CS%id_e_sal = register_diag_field('ocean_model', 'e_sal', diag%axesT1, Time, &
         'Self-attraction and loading height anomaly', 'meter', conversion=US%Z_to_m)
     CS%id_sal_u = register_diag_field('ocean_model', 'SAL_u', diag%axesCuL, Time, &
@@ -2501,7 +2648,7 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
     if (CS%id_sal_v > 0) &
       call safe_alloc_ptr(ADp%sal_v, isd, ied, JsdB, JedB, nz)
   endif
-  if (CS%tides) then
+  if (CS%PF_FV_opts_CS%tides) then
     CS%id_e_tide = register_diag_field('ocean_model', 'e_tidal', diag%axesT1, Time, &
         'Tidal Forcing Astronomical and SAL Height Anomaly', 'meter', conversion=US%Z_to_m)
     CS%id_e_tidal_eq  = register_diag_field('ocean_model', 'e_tide_eq', diag%axesT1, Time, &
@@ -2523,12 +2670,19 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
   CS%id_MassWt_v = register_diag_field('ocean_model', 'MassWt_v', diag%axesCvL, Time, &
         'The fractional mass weighting at v-point PGF calculations', 'nondim')
 
-  CS%GFS_scale = 1.0
-  if (GV%g_prime(1) /= GV%g_Earth) CS%GFS_scale = GV%g_prime(1) / GV%g_Earth
+  CS%PF_FV_opts_CS%GFS_scale = 1.0
+  if (GV%g_prime(1) /= GV%g_Earth) CS%PF_FV_opts_CS%GFS_scale = GV%g_prime(1) / GV%g_Earth
+
+  CS%PF_FV_opts_CS%do_MassWt_diag = (CS%id_MassWt_u > 0) .or. (CS%id_MassWt_v > 0)
+  CS%PF_FV_opts_CS%do_e_tide_diag = (CS%id_e_tide > 0)
+  CS%PF_FV_opts_CS%do_e_sal_diag = (CS%id_e_sal > 0)
+  CS%PF_FV_opts_CS%do_p_stanley_diag = (CS%id_p_stanley > 0)
+  CS%PF_FV_opts_CS%do_rho_pgf_diag = (CS%id_rho_pgf > 0)
+  CS%PF_FV_opts_CS%do_rho_stanley_pgf_diag = (CS%id_rho_stanley_pgf > 0)
 
   !$omp target update to (CS)
 
-  call log_param(param_file, mdl, "GFS / G_EARTH", CS%GFS_scale, units="nondim")
+  call log_param(param_file, mdl, "GFS / G_EARTH", CS%PF_FV_opts_CS%GFS_scale, units="nondim")
 
 end subroutine PressureForce_FV_init
 

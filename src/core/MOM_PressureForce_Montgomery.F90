@@ -6,6 +6,7 @@
 !> Provides the Montgomery potential form of pressure gradient
 module MOM_PressureForce_Mont
 
+use iso_c_binding, only : c_bool, c_double
 use MOM_density_integrals, only : int_specific_vol_dp
 use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_diag_mediator, only : post_data, register_diag_field
@@ -20,6 +21,7 @@ use MOM_variables, only : thermo_var_ptrs
 use MOM_verticalGrid, only : verticalGrid_type
 use MOM_EOS, only : calculate_density, calculate_density_derivs
 use MOM_EOS, only : query_compressible
+use turbotmp_helperF, only : io_recorder
 
 implicit none ; private
 
@@ -28,15 +30,15 @@ implicit none ; private
 public PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss, Set_pbce_Bouss
 public Set_pbce_nonBouss, PressureForce_Mont_init
 public PressureForce_Mont_pre, PressureForce_Mont_post
+public PF_Mont_opts_CS_C, PF_Mont_opts_CS_to_c, record_PF_Mont_opts_CS
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
 ! their mks counterparts with notation like "a velocity [Z T-1 ~> m s-1]".  If the units
 ! vary with the Boussinesq approximation, the Boussinesq variant is given first.
 
-!> Control structure for the Montgomery potential form of pressure gradient
-type, public :: PressureForce_Mont_CS ; private
-  logical :: initialized = .false. !< True if this control structure has been initialized.
+!> Options used by PressureForce_Mont_Bouss and PressureForce_Mont_nonBouss.
+type, public :: PF_Mont_opts_CS
   logical :: calculate_SAL  !< If true, calculate self-attraction and loading.
   logical :: tides          !< If true, apply tidal momentum forcing.
   real    :: Rho0           !< The density used in the Boussinesq
@@ -44,22 +46,62 @@ type, public :: PressureForce_Mont_CS ; private
   real    :: GFS_scale      !< Ratio between gravity applied to top interface and the
                             !! gravitational acceleration of the planet [nondim].
                             !! Usually this ratio is 1.
+end type PF_Mont_opts_CS
+
+!> bind(C) mirror of PF_Mont_opts_CS, field-for-field, same order.
+type, bind(C) :: PF_Mont_opts_CS_C
+  logical(c_bool) :: calculate_SAL !< If true, calculate self-attraction and loading.
+  logical(c_bool) :: tides         !< If true, apply tidal momentum forcing.
+  real(c_double)  :: Rho0          !< The density used in the Boussinesq
+                                   !! approximation [R ~> kg m-3].
+  real(c_double)  :: GFS_scale     !< Ratio between gravity applied to top interface and the
+                                   !! gravitational acceleration of the planet [nondim].
+                                   !! Usually this ratio is 1.
+end type PF_Mont_opts_CS_C
+
+!> Control structure for the Montgomery potential form of pressure gradient
+type, public :: PressureForce_Mont_CS ; private
+  logical :: initialized = .false. !< True if this control structure has been initialized.
+  type(PF_Mont_opts_CS), public :: PF_Mont_opts_CS !< Options used by PressureForce_Mont_Bouss and
+                            !! PressureForce_Mont_nonBouss
   type(time_type), pointer :: Time => NULL() !< A pointer to the ocean model's clock.
   type(diag_ctrl), pointer :: diag => NULL() !< A structure that is used to regulate
                             !! the timing of diagnostic output.
-  real, allocatable :: PFu_bc(:,:,:) !< Zonal accelerations due to pressure gradients
+  real, allocatable, public :: PFu_bc(:,:,:) !< Zonal accelerations due to pressure gradients
                             !! deriving from density gradients within layers [L T-2 ~> m s-2].
-  real, allocatable :: PFv_bc(:,:,:) !< Meridional accelerations due to pressure gradients
+  real, allocatable, public :: PFv_bc(:,:,:) !< Meridional accelerations due to pressure gradients
                             !! deriving from density gradients within layers [L T-2 ~> m s-2].
   !>@{ Diagnostic IDs
   integer :: id_PFu_bc = -1, id_PFv_bc = -1, id_e_sal = -1
   integer :: id_e_tide = -1,  id_e_tide_eq = -1, id_e_tide_sal = -1
   !>@}
-  type(SAL_CS), pointer :: SAL_CSp => NULL() !< SAL control structure
+  type(SAL_CS), pointer, public :: SAL_CSp => NULL() !< SAL control structure
   type(tidal_forcing_CS), pointer :: tides_CSp => NULL() !< The tidal forcing control structure
 end type PressureForce_Mont_CS
 
 contains
+
+!> Converts a PF_Mont_opts_CS to its bind(C) mirror.
+function PF_Mont_opts_CS_to_c(opts) result(cdesc)
+  type(PF_Mont_opts_CS), intent(in) :: opts !< Options to convert
+  type(PF_Mont_opts_CS_C) :: cdesc !< bind(C) mirror of opts
+  cdesc%calculate_SAL = opts%calculate_SAL
+  cdesc%tides = opts%tides
+  cdesc%Rho0 = opts%Rho0
+  cdesc%GFS_scale = opts%GFS_scale
+end function PF_Mont_opts_CS_to_c
+
+!> Records the members of a PF_Mont_opts_CS in a capture file, with names starting with prefix.
+subroutine record_PF_Mont_opts_CS(rec, prefix, opts)
+  type(io_recorder),    intent(inout) :: rec    !< The capture file being written
+  character(len=*),     intent(in)    :: prefix !< The start of each record name
+  type(PF_Mont_opts_CS), intent(in)    :: opts   !< The options to record
+
+  call rec%add(prefix//"_calculate_SAL", opts%calculate_SAL)
+  call rec%add(prefix//"_tides", opts%tides)
+  call rec%add(prefix//"_Rho0", opts%Rho0)
+  call rec%add(prefix//"_GFS_scale", opts%GFS_scale)
+end subroutine record_PF_Mont_opts_CS
 
 !> \brief Non-Boussinesq Montgomery-potential form of pressure gradient
 !!
@@ -70,8 +112,8 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, e_sal, e_tide_eq, e_tide_sal, &
-                                       pbce, eta)
+subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, PFu_bc_diag, PFv_bc_diag, &
+                                       p_atm, e_sal, e_tide_eq, e_tide_sal, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -81,7 +123,14 @@ subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, 
                                                                  !! (equal to -dM/dx) [L T-2 ~> m s-2].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration due to pressure gradients
                                                                  !! (equal to -dM/dy) [L T-2 ~> m s-2].
-  type(PressureForce_Mont_CS),                intent(inout) :: CS  !< Control structure for Montgomery potential PGF
+  type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
+  type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
+  real, dimension(:,:,:), allocatable,        intent(inout) :: PFu_bc_diag !< Zonal accelerations due to
+                                                                 !! pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
+  real, dimension(:,:,:), allocatable,        intent(inout) :: PFv_bc_diag !< Meridional accelerations due
+                                                                 !! to pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean or
                                                                  !! atmosphere-ocean [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
@@ -226,7 +275,7 @@ subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, 
       enddo ; enddo ; enddo
     endif
 
-    call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+    call calc_SAL(SSH, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       geopot_bot(i,j) = geopot_bot(i,j) - GV%g_Earth*e_sal(i,j)
@@ -351,14 +400,14 @@ subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, 
             ((dp_star(i,j)*dp_star(i+1,j) + ((p(i,j,K)*dp_star(i+1,j)) + (p(i+1,j,K)*dp_star(i,j)))) / &
              (dp_star(i,j) + dp_star(i+1,j))))
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * G%IdxCu(I,j) + PFu_bc
-        if (allocated(CS%PFu_bc)) CS%PFu_bc(i,j,k) = PFu_bc
+        if (allocated(PFu_bc_diag)) PFu_bc_diag(i,j,k) = PFu_bc
       enddo ; enddo
       do J=Jsq,Jeq ; do i=is,ie
         PFv_bc = (alpha_star(i,j+1,k) - alpha_star(i,j,k)) * (G%IdyCv(i,J) * &
             ((dp_star(i,j)*dp_star(i,j+1) + ((p(i,j,K)*dp_star(i,j+1)) + (p(i,j+1,K)*dp_star(i,j)))) / &
              (dp_star(i,j) + dp_star(i,j+1))))
         PFv(i,J,k) = -(M(i,j+1,k) - M(i,j,k)) * G%IdyCv(i,J) + PFv_bc
-        if (allocated(CS%PFv_bc)) CS%PFv_bc(i,j,k) = PFv_bc
+        if (allocated(PFv_bc_diag)) PFv_bc_diag(i,j,k) = PFv_bc
       enddo ; enddo
     enddo ! k-loop
   else ! .not. use_EOS
@@ -383,8 +432,8 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, e_sal, e_tide_eq, e_tide_sal, &
-                                    pbce, eta)
+subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, PFu_bc_diag, PFv_bc_diag, p_atm, e_sal, &
+                                    e_tide_eq, e_tide_sal, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -394,7 +443,13 @@ subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, e_s
                                                                  !! (equal to -dM/dx) [L T-2 ~> m s-2].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration due to pressure gradients
                                                                  !! (equal to -dM/dy) [L T-2 ~> m s-2].
-  type(PressureForce_Mont_CS),                intent(inout) :: CS  !< Control structure for Montgomery potential PGF
+  type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
+  real, dimension(:,:,:), allocatable,        intent(inout) :: PFu_bc_diag !< Zonal accelerations due to
+                                                                 !! pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
+  real, dimension(:,:,:), allocatable,        intent(inout) :: PFv_bc_diag !< Meridional accelerations due
+                                                                 !! to pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
   real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean or
                                                                 !! atmosphere-ocean [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
@@ -585,14 +640,14 @@ subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, p_atm, e_s
           ((h_star(i,j) * h_star(i+1,j) - ((e(i,j,K) * h_star(i+1,j)) + &
           (e(i+1,j,K) * h_star(i,j)))) / (h_star(i,j) + h_star(i+1,j))))
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * G%IdxCu(I,j) + PFu_bc
-        if (allocated(CS%PFu_bc)) CS%PFu_bc(i,j,k) = PFu_bc
+        if (allocated(PFu_bc_diag)) PFu_bc_diag(i,j,k) = PFu_bc
       enddo ; enddo
       do J=Jsq,Jeq ; do i=is,ie
         PFv_bc = -1.0*(rho_star(i,j+1,k) - rho_star(i,j,k)) * (G%IdyCv(i,J) * &
           ((h_star(i,j) * h_star(i,j+1) - ((e(i,j,K) * h_star(i,j+1)) + &
           (e(i,j+1,K) * h_star(i,j)))) / (h_star(i,j) + h_star(i,j+1))))
         PFv(i,J,k) = -(M(i,j+1,k) - M(i,j,k)) * G%IdyCv(i,J) + PFv_bc
-        if (allocated(CS%PFv_bc)) CS%PFv_bc(i,j,k) = PFv_bc
+        if (allocated(PFv_bc_diag)) PFv_bc_diag(i,j,k) = PFv_bc
       enddo ; enddo
     enddo ! k-loop
   else ! .not. use_EOS
@@ -673,7 +728,7 @@ subroutine PressureForce_Mont_pre(h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide
     endif
 
     ! Calculate and add the self-attraction and loading geopotential anomaly.
-    if (CS%calculate_SAL) then
+    if (CS%PF_Mont_opts_CS%calculate_SAL) then
       !   Determine the surface height anomaly for calculating self attraction
       ! and loading.  This should really be based on bottom pressure anomalies,
       ! but that is not yet implemented, and the current form is correct for
@@ -696,7 +751,7 @@ subroutine PressureForce_Mont_pre(h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide
   endif
 
   ! Calculate and add the tidal geopotential anomaly.
-  if (CS%tides) then
+  if (CS%PF_Mont_opts_CS%tides) then
     call calc_tidal_forcing(CS%Time, e_tide_eq, e_tide_sal, G, US, CS%tides_CSp)
   endif
 
@@ -1000,16 +1055,16 @@ subroutine PressureForce_Mont_init(Time, G, GV, US, param_file, diag, CS, SAL_CS
 
   mdl = "MOM_PressureForce_Mont"
   call log_version(param_file, mdl, version, "")
-  call get_param(param_file, mdl, "RHO_0", CS%Rho0, &
+  call get_param(param_file, mdl, "RHO_0", CS%PF_Mont_opts_CS%Rho0, &
                  "The mean ocean density used with BOUSSINESQ true to "//&
                  "calculate accelerations and the mass for conservation "//&
                  "properties, or with BOUSSINESQ false to convert some "//&
                  "parameters from vertical units of m to kg m-2.", &
                  units="kg m-3", default=1035.0, scale=US%R_to_kg_m3)
-  call get_param(param_file, mdl, "TIDES", CS%tides, &
+  call get_param(param_file, mdl, "TIDES", CS%PF_Mont_opts_CS%tides, &
                  "If true, apply tidal momentum forcing.", default=.false.)
-  call get_param(param_file, mdl, "CALCULATE_SAL", CS%calculate_SAL, &
-                 "If true, calculate self-attraction and loading.", default=CS%tides)
+  call get_param(param_file, mdl, "CALCULATE_SAL", CS%PF_Mont_opts_CS%calculate_SAL, &
+                 "If true, calculate self-attraction and loading.", default=CS%PF_Mont_opts_CS%tides)
   call get_param(param_file, mdl, "USE_EOS", use_EOS, default=.true., &
                  do_not_log=.true.) ! Input for diagnostic use only.
 
@@ -1024,11 +1079,11 @@ subroutine PressureForce_Mont_init(Time, G, GV, US, param_file, diag, CS, SAL_CS
       allocate(CS%PFv_bc(G%isd:G%ied,G%JsdB:G%JedB,GV%ke), source=0.)
   endif
 
-  if (CS%calculate_SAL) then
+  if (CS%PF_Mont_opts_CS%calculate_SAL) then
     CS%id_e_sal = register_diag_field('ocean_model', 'e_sal', diag%axesT1, Time, &
         'Self-attraction and loading height anomaly', 'meter', conversion=US%Z_to_m)
   endif
-  if (CS%tides) then
+  if (CS%PF_Mont_opts_CS%tides) then
     CS%id_e_tide = register_diag_field('ocean_model', 'e_tidal', diag%axesT1, Time, &
         'Tidal Forcing Astronomical and SAL Height Anomaly', 'meter', conversion=US%Z_to_m)
     CS%id_e_tide_eq  = register_diag_field('ocean_model', 'e_tide_eq', diag%axesT1, Time, &
@@ -1037,10 +1092,10 @@ subroutine PressureForce_Mont_init(Time, G, GV, US, param_file, diag, CS, SAL_CS
         'Read-in tidal self-attraction and loading height anomaly', 'meter', conversion=US%Z_to_m)
   endif
 
-  CS%GFS_scale = 1.0
-  if (GV%g_prime(1) /= GV%g_Earth) CS%GFS_scale = GV%g_prime(1) / GV%g_Earth
+  CS%PF_Mont_opts_CS%GFS_scale = 1.0
+  if (GV%g_prime(1) /= GV%g_Earth) CS%PF_Mont_opts_CS%GFS_scale = GV%g_prime(1) / GV%g_Earth
 
-  call log_param(param_file, mdl, "GFS / G_EARTH", CS%GFS_scale, units="nondim")
+  call log_param(param_file, mdl, "GFS / G_EARTH", CS%PF_Mont_opts_CS%GFS_scale, units="nondim")
 
 end subroutine PressureForce_Mont_init
 

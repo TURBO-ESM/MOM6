@@ -171,22 +171,27 @@ subroutine PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_at
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
-      call PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_FV, &
-                                   ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
-                                   e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf, &
-                                   T_t, T_b, S_t, S_b, pbce, eta)
+      call PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_FV%PF_FV_opts_CS, &
+                                  CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
+                                  e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
+                                  rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
     else
-      call PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_FV, &
-                                      ALE_CSp, ADp, p_atm, e_tidal_eq, e_tidal_sal, e_sal_and_tide, &
-                                      e_sal_diag, MassWt_u, MassWt_v, T_t, T_b, S_t, S_b, pbce, eta)
+      call PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_FV%PF_FV_opts_CS, &
+                                     CS%PressureForce_FV%SAL_CSp, CS%PressureForce_FV%tides_CSp, &
+                                     CS%PressureForce_FV%Time, ALE_CSp, ADp, p_atm, e_tidal_eq, e_tidal_sal, &
+                                     e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, T_t, T_b, S_t, S_b, pbce, &
+                                     eta)
     endif
   else
     if (GV%Boussinesq) then
-      call PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_Mont, &
-                                    p_atm, e_sal, e_tidal_eq, e_tidal_sal, pbce, eta)
+      call PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_Mont%PF_Mont_opts_CS, &
+                                    CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm, e_sal, &
+                                    e_tidal_eq, e_tidal_sal, pbce, eta)
     else
-      call PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_Mont, &
-                                       p_atm, e_sal, e_tidal_eq, e_tidal_sal, pbce, eta)
+      call PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_Mont%PF_Mont_opts_CS, &
+                                       CS%PressureForce_Mont%SAL_CSp, CS%PressureForce_Mont%PFu_bc, &
+                                       CS%PressureForce_Mont%PFv_bc, p_atm, e_sal, e_tidal_eq, e_tidal_sal, &
+                                       pbce, eta)
     endif
   endif
 
