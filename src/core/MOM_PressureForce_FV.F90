@@ -22,7 +22,7 @@ use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs, accel_diag_ptrs
 use MOM_verticalGrid, only : verticalGrid_type
 use MOM_EOS, only : calculate_density, calculate_spec_vol, EOS_domain
-use MOM_density_integrals, only : int_density_dz, int_specific_vol_dp
+use MOM_density_integrals, only : int_density_dz_TR, int_specific_vol_dp
 use MOM_density_integrals, only : int_density_dz_generic_plm, int_density_dz_generic_ppm
 use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_density_integrals, only : int_spec_vol_dp_generic_plm
@@ -1205,7 +1205,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: &
     pa          ! The pressure anomaly (i.e. pressure + g*RHO_0*e) at the
                 ! the interface atop a layer [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     dpa, &      ! The change in pressure anomaly between the top and bottom
                 ! of a layer [R L2 T-2 ~> Pa].
     intz_dpa    ! The vertical integral in depth of the pressure anomaly less the
@@ -1213,12 +1213,12 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)+1) :: &
     intx_pa     ! The zonal integral of the pressure anomaly along the interface
                 ! atop a layer, divided by the grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     intx_dpa    ! The change in intx_pa through a layer [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)+1) :: &
     inty_pa     ! The meridional integral of the pressure anomaly along the
                 ! interface atop a layer, divided by the grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     inty_dpa    ! The change in inty_pa through a layer [R L2 T-2 ~> Pa].
   real, dimension(SZIB_(G),SZJ_(G)) :: &
     intx_pa_cor ! Correction for curvature in intx_pa [R L2 T-2 ~> Pa]
@@ -1296,7 +1296,11 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   real, parameter :: C1_6 = 1.0/6.0    ! A rational constant [nondim]
   real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: e_a ! A copy of e passed to set_pbce_Bouss
+  type(RealArray_t) :: e_a ! A copy of e passed to the density integrals and set_pbce_Bouss
+  type(RealArray_t) :: dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a ! The containers holding dpa, intz_dpa,
+                                                     ! intx_dpa and inty_dpa
+  type(RealArray_t) :: e_top_a, bathyT_a, Z_0p_a ! Copies of e(:,:,1), G%bathyT and Z_0p passed to the
+                                                 ! density integrals
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -1366,6 +1370,10 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
   call T_b_a%view(T_b)
   call S_t_a%view(S_t)
   call S_b_a%view(S_b)
+  call dpa_a%allocView(dpa, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,GV%ke])
+  call intz_dpa_a%allocView(intz_dpa, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,GV%ke])
+  call intx_dpa_a%allocView(intx_dpa, lb=[G%IsdB,G%jsd,1], ub=[G%IedB,G%jed,GV%ke])
+  call inty_dpa_a%allocView(inty_dpa, lb=[G%isd,G%JsdB,1], ub=[G%ied,G%JedB,GV%ke])
   nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (eta_a%associated()) call eta_a%view(eta)
@@ -1545,25 +1553,29 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
     ! is used, whereby densities within each layer are constant no matter
     ! where the layers are located.
     !$omp target enter data map(to: tv_a)
+    call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
+    call e_top_a%alloc(lb=[G%isd,G%jsd], ub=[G%ied,G%jed], source=e(:,:,1))
+    call bathyT_a%alloc(lb=LBOUND(G%bathyT), ub=UBOUND(G%bathyT), source=G%bathyT)
+    call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
     do kstart=1,nz,nkblock
       kend = min(kstart+nkblock-1, nz)
       if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
-          call int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                    rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, G%bathyT, &
-                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa, intz_dpa, &
-                    intx_dpa, inty_dpa, &
+          call int_density_dz_generic_plm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                    rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, bathyT_a, &
+                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
+                    intx_dpa_a, inty_dpa_a, &
                     MassWghtInterp=CS%MassWghtInterp, &
-                    use_inaccurate_form=CS%use_inaccurate_pgf_rho_anom, Z_0p=Z_0p, &
+                    use_inaccurate_form=CS%use_inaccurate_pgf_rho_anom, Z_0p_a=Z_0p_a, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished, &
                     niblock=CS%niblock_plm, njblock=CS%njblock_plm)
         elseif ( CS%Recon_Scheme == 2 ) then
           do k=kstart,kend
-          call int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
-                    rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, G%bathyT, &
-                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa(:,:,k), intz_dpa(:,:,k), &
-                    intx_dpa(:,:,k), inty_dpa(:,:,k), &
-                    MassWghtInterp=CS%MassWghtInterp, Z_0p=Z_0p, &
+          call int_density_dz_generic_ppm(k, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                    rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, bathyT_a, &
+                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
+                    intx_dpa_a, inty_dpa_a, &
+                    MassWghtInterp=CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
           enddo
         endif
@@ -1571,10 +1583,10 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
         !$omp target update to(dpa, intx_dpa, inty_dpa, intz_dpa)
       else
         do k=kstart,kend
-        call int_density_dz(T_use(:,:,k), S_use(:,:,k), e(:,:,K), e(:,:,K+1), &
-                  rho_ref, rho0_int_density, GV%g_Earth, G%HI, tv_a%eqn_of_state, US, dpa(:,:,k), &
-                  intz_dpa(:,:,k), intx_dpa(:,:,k), inty_dpa(:,:,k), G%bathyT, e(:,:,1), dz_neglect, &
-                  CS%MassWghtInterp, Z_0p=Z_0p, &
+        call int_density_dz_TR(k, tv_use%T_a, tv_use%S_a, e_a, &
+                  rho_ref, rho0_int_density, GV%g_Earth, G%HI, tv_a%eqn_of_state, US, dpa_a, &
+                  intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, e_top_a, dz_neglect, &
+                  CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
         enddo
       endif
@@ -1585,12 +1597,13 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
       endif
       if (CS%do_MassWt_diag) then
         do k=kstart,kend
-        call diagnose_mass_weight_Z(e(:,:,K), e(:,:,K+1), G%bathyT, e(:,:,1), dz_neglect, CS%MassWghtInterp, &
-                                    G%HI, MassWt_u(:,:,k), MassWt_v(:,:,k), &
+        call diagnose_mass_weight_Z(k, e_a, bathyT_a, e_top_a, dz_neglect, CS%MassWghtInterp, &
+                                    G%HI, MassWt_u_a, MassWt_v_a, &
                                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=CS%h_nonvanished)
         enddo
       endif
     enddo
+    call e_a%free() ; call e_top_a%free() ; call bathyT_a%free() ; call Z_0p_a%free()
     !$omp target exit data map(release: tv_a)
   else
     !$omp target data map(alloc: dz_geo)
@@ -2323,6 +2336,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
     endif
   endif
 
+  call dpa_a%free() ; call intz_dpa_a%free() ; call intx_dpa_a%free() ; call inty_dpa_a%free()
   call tv_tmp_a%free()
 end subroutine PressureForce_FV_Bouss
 

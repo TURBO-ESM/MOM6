@@ -32,6 +32,7 @@ implicit none ; private
 #include <MOM_memory.h>
 
 public int_density_dz
+public int_density_dz_TR
 public int_density_dz_generic_pcm
 public int_density_dz_generic_plm
 public int_density_dz_generic_ppm
@@ -139,34 +140,137 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
               optional, intent(in)  :: Z_0p !< The height at which the pressure is 0 [Z ~> m]
 
+  ! Local variables
+  type(RealArray_t) :: T_a, S_a, e_a, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
+                       Z_0p_a ! Copies of the arrays passed to int_density_dz_TR
+  real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
+
+  call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
+  call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
+  call e_a%alloc(lb=[LBOUND(z_t),1], ub=[UBOUND(z_t),2], source=reshape([z_t, z_b], [SHAPE(z_t),2]))
+  call dpa_a%alloc(lb=[LBOUND(dpa),1], ub=[UBOUND(dpa),1], source=reshape(dpa, [SHAPE(dpa),1]))
+  if (present(intz_dpa)) call intz_dpa_a%alloc(lb=[LBOUND(intz_dpa),1], ub=[UBOUND(intz_dpa),1], &
+                                               source=reshape(intz_dpa, [SHAPE(intz_dpa),1]))
+  if (present(intx_dpa)) call intx_dpa_a%alloc(lb=[LBOUND(intx_dpa),1], ub=[UBOUND(intx_dpa),1], &
+                                               source=reshape(intx_dpa, [SHAPE(intx_dpa),1]))
+  if (present(inty_dpa)) call inty_dpa_a%alloc(lb=[LBOUND(inty_dpa),1], ub=[UBOUND(inty_dpa),1], &
+                                               source=reshape(inty_dpa, [SHAPE(inty_dpa),1]))
+  if (present(bathyT)) call bathyT_a%alloc(lb=LBOUND(bathyT), ub=UBOUND(bathyT), source=bathyT)
+  if (present(SSH)) call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
+  if (present(Z_0p)) call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
+
+  call int_density_dz_TR(1, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US, dpa_a, intz_dpa_a, intx_dpa_a, &
+                         inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
+                         MassWghtInterpVanOnly, h_nv)
+
+  call dpa_a%view(view3d) ; dpa(:,:) = view3d(:,:,1)
+  if (present(intz_dpa)) then ; call intz_dpa_a%view(view3d) ; intz_dpa(:,:) = view3d(:,:,1) ; endif
+  if (present(intx_dpa)) then ; call intx_dpa_a%view(view3d) ; intx_dpa(:,:) = view3d(:,:,1) ; endif
+  if (present(inty_dpa)) then ; call inty_dpa_a%view(view3d) ; inty_dpa(:,:) = view3d(:,:,1) ; endif
+  call T_a%free() ; call S_a%free() ; call e_a%free() ; call dpa_a%free()
+  call intz_dpa_a%free() ; call intx_dpa_a%free() ; call inty_dpa_a%free()
+  call bathyT_a%free() ; call SSH_a%free() ; call Z_0p_a%free()
+
+end subroutine int_density_dz
+
+!> The implementation of int_density_dz, for layer k of array containers.
+subroutine int_density_dz_TR(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US, dpa_a, intz_dpa_a, &
+                             intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
+                             MassWghtInterpVanOnly, h_nv)
+  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
+  type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the arrays
+  type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
+  real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is
+                                           !! subtracted out to reduce the magnitude of each of the
+                                           !! integrals.
+  real,                 intent(in)  :: rho_0 !< A density [R ~> kg m-3], that is used
+                                           !! to calculate the pressure (as p~=-z*rho_0*G_e)
+                                           !! used in the equation of state.
+  real,                 intent(in)  :: G_e !< The Earth's gravitational acceleration
+                                           !! [L2 Z-1 T-2 ~> m s-2]
+  type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
+  type(unit_scale_type), intent(in) :: US  !< A dimensional unit scaling type
+  type(RealArray_t),  intent(inout) :: dpa_a !< The change in the pressure anomaly
+                                           !! across the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),  intent(inout) :: intz_dpa_a !< The integral through the thickness of the
+                                           !! layer of the pressure anomaly relative to the
+                                           !! anomaly at the top of the layer [R L2 Z T-2 ~> Pa m]
+  type(RealArray_t),  intent(inout) :: intx_dpa_a !< The integral in x of the difference between
+                                          !! the pressure anomaly at the top and bottom of the
+                                          !! layer divided by the x grid spacing [R L2 T-2 ~> Pa]
+  type(RealArray_t),  intent(inout) :: inty_dpa_a !< The integral in y of the difference between
+                                          !! the pressure anomaly at the top and bottom of the
+                                          !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
+  real,       optional, intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
+  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+                                           !! mass weighting to interpolate T/S in integrals
+  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+                                           !! of T/S unless one side smaller than h_nv (i.e. vanished)
+  real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+
+  type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
+  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
+  real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: intz_dpa ! Layer k of intz_dpa_a [R L2 Z T-2 ~> Pa m]
+  real, dimension(:,:), contiguous, pointer :: intx_dpa ! Layer k of intx_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: inty_dpa ! Layer k of inty_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_b ! Height at the bottom of the layer [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
+
+  ! Local variables
+
+  nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
+  call e_a%view(view3d)
+  z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  if (intz_dpa_a%associated()) then
+    call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (intx_dpa_a%associated()) then
+    call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (inty_dpa_a%associated()) then
+    call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (bathyT_a%associated()) call bathyT_a%view(bathyT)
+  if (SSH_a%associated()) call SSH_a%view(SSH)
+  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
+
   if (EOS_quadrature(EOS)) then
-    call int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa, &
-                                    intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, &
-                                    MassWghtInterp, Z_0p=Z_0p, MassWghtInterpVanOnly=MassWghtInterpVanOnly, &
+    call int_density_dz_generic_pcm(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US, dpa_a, &
+                                    intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
+                                    MassWghtInterp, Z_0p_a=Z_0p_a, MassWghtInterpVanOnly=MassWghtInterpVanOnly, &
                                     h_nv=h_nv)
   else
     call analytic_int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, dpa, &
                                  intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, MassWghtInterp, Z_0p=Z_0p)
   endif
 
-end subroutine int_density_dz
+end subroutine int_density_dz_TR
 
 
 !> Calculates (by numerical quadrature) integrals of pressure anomalies across layers, which
 !! are required for calculating the finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
-                                      EOS, US, dpa, intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, &
-                                      dz_neglect, MassWghtInterp, use_inaccurate_form, Z_0p, &
-                                      MassWghtInterpVanOnly, h_nv)
+subroutine int_density_dz_generic_pcm(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US, dpa_a, intz_dpa_a, &
+                                      intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                      use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, h_nv)
+  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
   type(hor_index_type), intent(in)  :: HI  !< Horizontal index type for input variables.
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: T  !< Potential temperature of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: S  !< Salinity of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: z_t !< Height at the top of the layer in depth units [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: z_b !< Height at the bottom of the layer [Z ~> m]
+  type(RealArray_t),    intent(in)  :: T_a  !< Potential temperature of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_a  !< Salinity of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
   real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is
                                           !! subtracted out to reduce the magnitude
                                           !! of each of the integrals.
@@ -177,25 +281,19 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
                                           !! [L2 Z-1 T-2 ~> m s-2]
   type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
   type(unit_scale_type), intent(in) :: US !< A dimensional unit scaling type
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                      intent(inout) :: dpa !< The change in the pressure anomaly
+  type(RealArray_t),  intent(inout) :: dpa_a !< The change in the pressure anomaly
                                           !! across the layer [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-            optional, intent(inout) :: intz_dpa !< The integral through the thickness of the
+  type(RealArray_t),  intent(inout) :: intz_dpa_a !< The integral through the thickness of the
                                           !! layer of the pressure anomaly relative to the
                                           !! anomaly at the top of the layer [R L2 Z T-2 ~> Pa m]
-  real, dimension(SZIB_(HI),SZJ_(HI)), &
-            optional, intent(inout) :: intx_dpa !< The integral in x of the difference between
+  type(RealArray_t),  intent(inout) :: intx_dpa_a !< The integral in x of the difference between
                                           !! the pressure anomaly at the top and bottom of the
                                           !! layer divided by the x grid spacing [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJB_(HI)), &
-            optional, intent(inout) :: inty_dpa !< The integral in y of the difference between
+  type(RealArray_t),  intent(inout) :: inty_dpa_a !< The integral in y of the difference between
                                           !! the pressure anomaly at the top and bottom of the
                                           !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-              optional, intent(in)  :: bathyT !< The depth of the bathymetry [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-              optional, intent(in)  :: SSH !< The sea surface height [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
   real,       optional, intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
   integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
@@ -204,8 +302,7 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
   logical,    optional, intent(in)  :: use_inaccurate_form !< If true, uses an inaccurate form of
                                           !! density anomalies, as was used prior to March 2018.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: Z_0p  !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: Z_0p_a  !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
   real :: T5((5*HI%iscB+1):(5*(HI%iecB+2)))  ! Temperatures along a line of subgrid locations [C ~> degC]
@@ -243,6 +340,38 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   integer, dimension(2) :: EOSdom_q15 ! The 3x5-point q-point i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_h15 ! The 3x5-point h-point i-computational domain for the equation of state
   integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, i, j, m, n, pos
+  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
+  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
+  real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: intz_dpa ! Layer k of intz_dpa_a [R L2 Z T-2 ~> Pa m]
+  real, dimension(:,:), contiguous, pointer :: intx_dpa ! Layer k of intx_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: inty_dpa ! Layer k of inty_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_b ! Height at the bottom of the layer [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
+
+  nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
+  call e_a%view(view3d)
+  z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  if (intz_dpa_a%associated()) then
+    call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (intx_dpa_a%associated()) then
+    call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (inty_dpa_a%associated()) then
+    call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (bathyT_a%associated()) call bathyT_a%view(bathyT)
+  if (SSH_a%associated()) call SSH_a%view(SSH)
+  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
 
   ! These array bounds work for the indexing convention of the input arrays, but
   ! on the computational domain defined for the output arrays.
@@ -252,7 +381,7 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   js = HI%jsc ; je = HI%jec
 
   GxRho = G_e * rho_0
-  if (present(Z_0p)) then
+  if (Z_0p_a%associated()) then
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       z0pres(i,j) = Z_0p(i,j)
     enddo ; enddo
@@ -268,9 +397,9 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   if (present(MassWghtInterp)) then
     do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-    if (do_massWeight .and. .not.present(bathyT)) call MOM_error(FATAL, &
+    if (do_massWeight .and. .not.bathyT_a%associated()) call MOM_error(FATAL, &
         "int_density_dz_generic: bathyT must be present if near-bottom mass weighting is in use.")
-    if (top_massWeight .and. .not.present(SSH)) call MOM_error(FATAL, &
+    if (top_massWeight .and. .not.SSH_a%associated()) call MOM_error(FATAL, &
         "int_density_dz_generic: SSH must be present if near-surface mass weighting is in use.")
     if ((do_massWeight .or. top_massWeight) .and. .not.present(dz_neglect)) call MOM_error(FATAL, &
         "int_density_dz_generic: dz_neglect must be present if mass weighting is in use.")
@@ -312,12 +441,12 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
       dpa(i,j) = G_e*dz*rho_anom
       ! Use a Boole's-rule-like fifth-order accurate estimate of the double integral of
       ! the pressure anomaly.
-      if (present(intz_dpa)) intz_dpa(i,j) = 0.5*G_e*dz**2 * &
+      if (intz_dpa_a%associated()) intz_dpa(i,j) = 0.5*G_e*dz**2 * &
             (rho_anom - C1_90*(16.0*(r5(i*5+4)-r5(i*5+2)) + 7.0*(r5(i*5+5)-r5(i*5+1))) )
     enddo
   enddo
 
-  if (present(intx_dpa)) then ; do j=js,je
+  if (intx_dpa_a%associated()) then ; do j=js,je
     do I=Isq,Ieq
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
@@ -389,7 +518,7 @@ subroutine int_density_dz_generic_pcm(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
     enddo
   enddo ; endif
 
-  if (present(inty_dpa)) then ; do J=Jsq,Jeq
+  if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq
     do i=is,ie
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
@@ -464,49 +593,38 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, rho_ref, &
-                                      rho_0, G_e, dz_subroundoff, bathyT, HI, GV, EOS, US, use_stanley_eos, dpa, &
-                                      intz_dpa, intx_dpa, inty_dpa, MassWghtInterp, &
-                                      use_inaccurate_form, Z_0p, MassWghtInterpVanOnly, h_nv, &
-                                      niblock, njblock)
+subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
+                                      G_e, dz_subroundoff, bathyT_a, HI, GV, EOS, US, use_stanley_eos, dpa_a, &
+                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, &
+                                      Z_0p_a, MassWghtInterpVanOnly, h_nv, niblock, njblock)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the input arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_t !< Potential temperature at the cell top [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_b !< Potential temperature at the cell bottom [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_t !< Salinity at the cell top [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_b !< Salinity at the cell bottom [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)+1), &
-                        intent(in)  :: e   !< Height of interfaces [Z ~> m]
+  type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
+  type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_t_a !< Salinity at the cell top [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: S_b_a !< Salinity at the cell bottom [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
   real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is subtracted
                                            !! out to reduce the magnitude of each of the integrals.
   real,                 intent(in)  :: rho_0 !< A density [R ~> kg m-3], that is used to calculate
                                            !! the pressure (as p~=-z*rho_0*G_e) used in the equation of state.
   real,                 intent(in)  :: G_e !< The Earth's gravitational acceleration [L2 Z-1 T-2 ~> m s-2]
   real,                 intent(in)  :: dz_subroundoff !< A minuscule thickness change [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: bathyT !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
   type(unit_scale_type), intent(in) :: US !< A dimensional unit scaling type
   logical,              intent(in) :: use_stanley_eos !< If true, turn on Stanley SGS T variance parameterization
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(inout) :: dpa !< The change in the pressure anomaly across the layer [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-              optional, intent(inout) :: intz_dpa !< The integral through the thickness of the layer of
+  type(RealArray_t),    intent(inout) :: dpa_a !< The change in the pressure anomaly across the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The integral through the thickness of the layer of
                                            !! the pressure anomaly relative to the anomaly at the
                                            !! top of the layer [R L2 Z T-2 ~> Pa m]
-  real, dimension(SZIB_(HI),SZJ_(HI),SZK_(GV)), &
-              optional, intent(inout) :: intx_dpa !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer
                                            !! divided by the x grid spacing [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJB_(HI),SZK_(GV)), &
-              optional, intent(inout) :: inty_dpa !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer
                                            !! divided by the y grid spacing [R L2 T-2 ~> Pa]
   integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
@@ -516,8 +634,7 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e,
   logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
   real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: Z_0p !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
   integer,    optional, intent(in)  :: niblock !< i-block size for horizontal blocking; 0 = full domain [nondim]
   integer,    optional, intent(in)  :: njblock !< j-block size for horizontal blocking; 0 = full domain [nondim]
 
@@ -534,7 +651,8 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e,
 
   ! Local variables
   real :: GxRho      ! The product of the gravitational acceleration and reference density [R L2 Z-1 T-2 ~> Pa m-1]
-  real :: z0pres(HI%isd:HI%ied,HI%jsd:HI%jed) ! The height at which the pressure is zero [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z0pres ! The height at which the pressure is zero [Z ~> m]
+  type(RealArray_t) :: z0pres_a ! The container holding z0pres
   real :: massWeightToggle          ! A non-dimensional toggle factor for near-bottom mass weighting (0 or 1) [nondim]
   real :: TopWeightToggle           ! A non-dimensional toggle factor for near-surface mass weighting (0 or 1) [nondim]
   real :: massWeightNVonlyToggle    ! A non-dimensional toggle factor for only using mass weighting
@@ -545,13 +663,18 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e,
   logical :: use_varT, use_varS, use_covarTS ! Logicals for SGS variances fields
   integer :: Isq, Ieq, Jsq, Jeq, i, j, n
   integer :: ni_block, nj_block ! The i- and j-block sizes used to block the quadrature loops
+  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
+
+  call z0pres_a%allocView(z0pres, lb=[HI%isd,HI%jsd], ub=[HI%ied,HI%jed])
+  nullify(Z_0p)
+  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
 
   !$omp target enter data map(alloc: z0pres)
 
   GxRho = G_e * rho_0
-  if (present(Z_0p)) then
+  if (Z_0p_a%associated()) then
     do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       z0pres(i,j) = Z_0p(i,j)
     enddo
@@ -588,45 +711,45 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e,
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
   if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
   if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-  call generic_plm_update_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                              z0pres, dpa, intz_dpa, GxRho, G_e, &
-                              use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
-                              rho_ref, EOS, HI, GV)
+  call generic_plm_update_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                              z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
+                              use_covarTS, use_varS, rho_ref, EOS, HI, GV)
 
   ! 2. Compute horizontal integrals in the x direction
-  if (present(intx_dpa)) then
+  if (intx_dpa_a%associated()) then
     ni_block = Ieq-Isq+1 ; nj_block = HI%jec-HI%jsc+1
     if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
     if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-    call generic_plm_update_intx_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                                     bathyT, z0pres, dpa, intx_dpa, GxRho, G_e, dz_subroundoff, &
+    call generic_plm_update_intx_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                     bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
-                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
-                                     rho_ref, EOS, HI, GV)
+                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, &
+                                     EOS, HI, GV)
   endif
 
   ! 3. Compute horizontal integrals in the y direction
-  if (present(inty_dpa)) then
+  if (inty_dpa_a%associated()) then
     ni_block = HI%iec-HI%isc+1 ; nj_block = Jeq-Jsq+1
     if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
     if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-    call generic_plm_update_inty_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                                     bathyT, z0pres, dpa, inty_dpa, GxRho, G_e, dz_subroundoff, &
+    call generic_plm_update_inty_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                     bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
-                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
-                                     rho_ref, EOS, HI, GV)
+                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, &
+                                     EOS, HI, GV)
   endif
 
   !$omp target exit data map(release: z0pres)
+
+  call z0pres_a%free()
 
 end subroutine int_density_dz_generic_plm
 
 !> Computes the vertical (in-layer) integral of the pressure anomaly for a PLM reconstruction by
 !! 5-point Boole's-rule quadrature, filling dpa and optionally its vertical integral intz_dpa.
-subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                                  z0pres, dpa, intz_dpa, GxRho, G_e, &
-                                  use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
-                                  rho_ref, EOS, HI, GV)
+subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                  z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, &
+                                  use_varT, use_covarTS, use_varS, rho_ref, EOS, HI, GV)
   integer,              intent(in)  :: niblock !< Number of columns per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of columns per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
@@ -635,23 +758,15 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
                                                   !! T and S variances when the Stanley EOS is active
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_t !< Potential temperature at the top of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_b !< Potential temperature at the bottom of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_t !< Salinity at the top of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_b !< Salinity at the bottom of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)+1), &
-                        intent(in)  :: e   !< Height of interfaces between layers [Z ~> m]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z0pres !< The height at which the pressure is 0 [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(inout) :: dpa !< The change in the pressure anomaly across the layer
+  type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the top of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the bottom of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_t_a !< Salinity at the top of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: S_b_a !< Salinity at the bottom of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces between layers [Z ~> m]
+  type(RealArray_t),    intent(in)  :: z0pres_a !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(inout) :: dpa_a !< The change in the pressure anomaly across the layer
                                            !! [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-              optional, intent(inout) :: intz_dpa !< The vertical integral through the layer of the
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The vertical integral through the layer of the
                                            !! pressure anomaly relative to the anomaly at the top of
                                            !! the layer [R L2 T-2 Z ~> Pa m]
   real,                 intent(in)  :: GxRho !< The gravitational acceleration times a mean density
@@ -690,6 +805,24 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b
                 ! [C S ~> degC ppt].
     varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, n, jstart, jend, istart, iend, ii, jj, k
+  real, dimension(:,:,:), contiguous, pointer :: T_t ! T_t_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: S_b ! S_b_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: e ! e_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z0pres ! z0pres_a viewed as an array [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: dpa ! dpa_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), contiguous, pointer :: intz_dpa ! intz_dpa_a viewed as an array [R L2 T-2 Z ~> Pa m]
+
+  nullify(intz_dpa)
+  call T_t_a%view(T_t)
+  call T_b_a%view(T_b)
+  call S_t_a%view(S_t)
+  call S_b_a%view(S_b)
+  call e_a%view(e)
+  call z0pres_a%view(z0pres)
+  call dpa_a%view(dpa)
+  if (intz_dpa_a%associated()) call intz_dpa_a%view(intz_dpa)
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
   nullify(varT, covarTS, varS)
@@ -753,7 +886,7 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b
         rho_anom = C1_90*(7.0*(r5((ii-1)*5+1,jj,k)+r5((ii-1)*5+5,jj,k)) + &
                           32.0*(r5((ii-1)*5+2,jj,k)+r5((ii-1)*5+4,jj,k)) + 12.0*r5((ii-1)*5+3,jj,k))
         dpa(i,j,k) = G_e*dz*rho_anom
-        if (present(intz_dpa)) then
+        if (intz_dpa_a%associated()) then
           ! Use a Boole's-rule-like fifth-order accurate estimate of
           ! the double integral of the pressure anomaly.
           intz_dpa(i,j,k) = 0.5*G_e*dz**2 * &
@@ -770,7 +903,7 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b
                           32.0*(r5((ii-1)*5+2,jj,k)+r5((ii-1)*5+4,jj,k)) + 12.0*r5((ii-1)*5+3,jj,k)) &
                    - rho_ref
         dpa(i,j,k) = G_e*dz*rho_anom
-        if (present(intz_dpa)) then
+        if (intz_dpa_a%associated()) then
           ! Use a Boole's-rule-like fifth-order accurate estimate of
           ! the double integral of the pressure anomaly.
           intz_dpa(i,j,k) = 0.5*G_e*dz**2 * &
@@ -789,11 +922,11 @@ end subroutine generic_plm_update_dpa
 
 !> Computes the integral in the x-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling intx_dpa.
-subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                                       bathyT, z0pres, dpa, intx_dpa, GxRho, G_e, dz_subroundoff, &
-                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
-                                       use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
-                                       rho_ref, EOS, HI, GV)
+subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                       bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
+                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, &
+                                       h_nonvanished, use_rho_ref, use_stanley_eos, use_varT, use_covarTS, &
+                                       use_varS, rho_ref, EOS, HI, GV)
   integer,              intent(in)  :: niblock !< Number of points per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of points per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
@@ -802,25 +935,16 @@ subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv_a, T_t
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
                                                   !! T and S variances when the Stanley EOS is active
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_t !< Potential temperature at the top of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_b !< Potential temperature at the bottom of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_t !< Salinity at the top of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_b !< Salinity at the bottom of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)+1), &
-                        intent(in)  :: e   !< Height of interfaces between layers [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: bathyT !< The depth of the bathymetry [Z ~> m]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z0pres !< The height at which the pressure is 0 [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: dpa !< The vertically-integrated pressure anomaly at the tracer
+  type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the top of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the bottom of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_t_a !< Salinity at the top of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: S_b_a !< Salinity at the bottom of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces between layers [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: z0pres_a !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: dpa_a !< The vertically-integrated pressure anomaly at the tracer
                                            !! points, used as the horizontal end points [R L2 T-2 ~> Pa]
-  real, dimension(SZIB_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(inout) :: intx_dpa !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer divided
                                            !! by the x grid spacing [R L2 T-2 ~> Pa]
   real,                 intent(in)  :: GxRho !< The gravitational acceleration times a mean density
@@ -875,6 +999,25 @@ subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv_a, T_t
                 ! [C S ~> degC ppt].
     varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
+  real, dimension(:,:,:), contiguous, pointer :: T_t ! T_t_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: S_b ! S_b_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: e ! e_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z0pres ! z0pres_a viewed as an array [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: dpa ! dpa_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), contiguous, pointer :: intx_dpa ! intx_dpa_a viewed as an array [R L2 T-2 ~> Pa]
+
+  call T_t_a%view(T_t)
+  call T_b_a%view(T_b)
+  call S_t_a%view(S_t)
+  call S_b_a%view(S_b)
+  call e_a%view(e)
+  call bathyT_a%view(bathyT)
+  call z0pres_a%view(z0pres)
+  call dpa_a%view(dpa)
+  call intx_dpa_a%view(intx_dpa)
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
   nullify(varT, covarTS, varS)
@@ -1028,11 +1171,11 @@ end subroutine generic_plm_update_intx_dpa
 
 !> Computes the integral in the y-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling inty_dpa.
-subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
-                                       bathyT, z0pres, dpa, inty_dpa, GxRho, G_e, dz_subroundoff, &
-                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
-                                       use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
-                                       rho_ref, EOS, HI, GV)
+subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                       bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
+                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, &
+                                       h_nonvanished, use_rho_ref, use_stanley_eos, use_varT, use_covarTS, &
+                                       use_varS, rho_ref, EOS, HI, GV)
   integer,              intent(in)  :: niblock !< Number of points per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of points per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
@@ -1041,25 +1184,16 @@ subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv_a, T_t
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
                                                   !! T and S variances when the Stanley EOS is active
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_t !< Potential temperature at the top of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_b !< Potential temperature at the bottom of the layer [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_t !< Salinity at the top of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_b !< Salinity at the bottom of the layer [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)+1), &
-                        intent(in)  :: e   !< Height of interfaces between layers [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: bathyT !< The depth of the bathymetry [Z ~> m]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z0pres !< The height at which the pressure is 0 [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: dpa !< The vertically-integrated pressure anomaly at the tracer
+  type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the top of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the bottom of the layer [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_t_a !< Salinity at the top of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: S_b_a !< Salinity at the bottom of the layer [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces between layers [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: z0pres_a !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: dpa_a !< The vertically-integrated pressure anomaly at the tracer
                                            !! points, used as the horizontal end points [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJB_(HI),SZK_(GV)), &
-                        intent(inout) :: inty_dpa !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer divided
                                            !! by the y grid spacing [R L2 T-2 ~> Pa]
   real,                 intent(in)  :: GxRho !< The gravitational acceleration times a mean density
@@ -1114,6 +1248,25 @@ subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv_a, T_t
                 ! [C S ~> degC ppt].
     varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
+  real, dimension(:,:,:), contiguous, pointer :: T_t ! T_t_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: S_b ! S_b_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: e ! e_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z0pres ! z0pres_a viewed as an array [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: dpa ! dpa_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), contiguous, pointer :: inty_dpa ! inty_dpa_a viewed as an array [R L2 T-2 ~> Pa]
+
+  call T_t_a%view(T_t)
+  call T_b_a%view(T_b)
+  call S_t_a%view(S_t)
+  call S_b_a%view(S_b)
+  call e_a%view(e)
+  call bathyT_a%view(bathyT)
+  call z0pres_a%view(z0pres)
+  call dpa_a%view(dpa)
+  call inty_dpa_a%view(inty_dpa)
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
   nullify(varT, covarTS, varS)
@@ -1266,47 +1419,37 @@ end subroutine generic_plm_update_inty_dpa
 
 !> Compute pressure gradient force integrals for layer "k" and the case where T and S
 !! are parabolic profiles
-subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
-                                      rho_ref, rho_0, G_e, dz_subroundoff, bathyT, HI, GV, EOS, US, use_stanley_eos, &
-                                      dpa, intz_dpa, intx_dpa, inty_dpa, MassWghtInterp, Z_0p, &
+subroutine int_density_dz_generic_ppm(k, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, G_e, &
+                                      dz_subroundoff, bathyT_a, HI, GV, EOS, US, use_stanley_eos, dpa_a, &
+                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, Z_0p_a, &
                                       MassWghtInterpVanOnly, h_nv)
   integer,              intent(in)  :: k   !< Layer index to calculate integrals for
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the input arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_t !< Potential temperature at the cell top [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: T_b !< Potential temperature at the cell bottom [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_t !< Salinity at the cell top [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
-                        intent(in)  :: S_b !< Salinity at the cell bottom [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)+1), &
-                        intent(in)  :: e   !< Height of interfaces [Z ~> m]
+  type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
+  type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_t_a !< Salinity at the cell top [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: S_b_a !< Salinity at the cell bottom [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
   real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is
                                            !! subtracted out to reduce the magnitude of each of the integrals.
   real,                 intent(in)  :: rho_0 !< A density [R ~> kg m-3], that is used to calculate
                                            !! the pressure (as p~=-z*rho_0*G_e) used in the equation of state.
   real,                 intent(in)  :: G_e !< The Earth's gravitational acceleration [L2 Z-1 T-2 ~> m s-2]
   real,                 intent(in)  :: dz_subroundoff !< A minuscule thickness change [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: bathyT !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
   type(unit_scale_type), intent(in) :: US  !< A dimensional unit scaling type
   logical,              intent(in)  :: use_stanley_eos !< If true, turn on Stanley SGS T variance parameterization
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(inout) :: dpa !< The change in the pressure anomaly across the layer [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-              optional, intent(inout) :: intz_dpa !< The integral through the thickness of the layer of
+  type(RealArray_t),    intent(inout) :: dpa_a !< The change in the pressure anomaly across the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The integral through the thickness of the layer of
                                            !! the pressure anomaly relative to the anomaly at the
                                            !! top of the layer [R L2 Z T-2 ~> Pa m]
-  real, dimension(SZIB_(HI),SZJ_(HI)), &
-              optional, intent(inout) :: intx_dpa !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer
                                            !! divided by the x grid spacing [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJB_(HI)), &
-              optional, intent(inout) :: inty_dpa !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer
                                            !! divided by the y grid spacing [R L2 T-2 ~> Pa]
   integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
@@ -1315,8 +1458,7 @@ subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
   real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
 
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: Z_0p !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
 ! This subroutine calculates (by numerical quadrature) integrals of
 ! pressure anomalies across layers, which are required for calculating the
@@ -1389,6 +1531,37 @@ subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
   integer :: Isq, Ieq, Jsq, Jeq, i, j, m, n, pos
   logical :: use_PPM ! If false, assume zero curvature in reconstruction, i.e. PLM
   logical :: use_varT, use_varS, use_covarTS ! Logicals for SGS variances fields
+  real, dimension(:,:,:), contiguous, pointer :: T_t ! T_t_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
+  real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: S_b ! S_b_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: e ! e_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: intz_dpa ! Layer k of intz_dpa_a [R L2 Z T-2 ~> Pa m]
+  real, dimension(:,:), contiguous, pointer :: intx_dpa ! Layer k of intx_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: inty_dpa ! Layer k of inty_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
+
+  nullify(intz_dpa, intx_dpa, inty_dpa, Z_0p)
+  call T_t_a%view(T_t)
+  call T_b_a%view(T_b)
+  call S_t_a%view(S_t)
+  call S_b_a%view(S_b)
+  call e_a%view(e)
+  call bathyT_a%view(bathyT)
+  call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  if (intz_dpa_a%associated()) then
+    call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (intx_dpa_a%associated()) then
+    call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (inty_dpa_a%associated()) then
+    call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
   nullify(T, S, varT, covarTS, varS)
@@ -1396,7 +1569,7 @@ subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
   if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
 
   GxRho = G_e * rho_0
-  if (present(Z_0p)) then
+  if (Z_0p_a%associated()) then
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       z0pres(i,j) = Z_0p(i,j)
     enddo ; enddo
@@ -1484,7 +1657,7 @@ subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
       ! Use Boole's rule to estimate the pressure anomaly change.
       rho_anom = C1_90*(7.0*(r5(i*5+1)+r5(i*5+5)) + 32.0*(r5(i*5+2)+r5(i*5+4)) + 12.0*r5(i*5+3))
       dpa(i,j) = G_e*dz*rho_anom
-      if (present(intz_dpa)) then
+      if (intz_dpa_a%associated()) then
         ! Use a Boole's-rule-like fifth-order accurate estimate of
         ! the double integral of the pressure anomaly.
         intz_dpa(i,j) = 0.5*G_e*dz**2 * &
@@ -1494,7 +1667,7 @@ subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
   enddo ! end loop on j
 
   ! 2. Compute horizontal integrals in the x direction
-  if (present(intx_dpa)) then ; do j=HI%jsc,HI%jec
+  if (intx_dpa_a%associated()) then ; do j=HI%jsc,HI%jec
     do I=Isq,Ieq
       ! Corner values of T and S
       ! hWght is the distance measure by which the cell is violation of
@@ -1606,7 +1779,7 @@ subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
   enddo ; endif
 
   ! 3. Compute horizontal integrals in the y direction
-  if (present(inty_dpa)) then ; do J=Jsq,Jeq
+  if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq
     do i=HI%isc,HI%iec
       ! Corner values of T and S
       ! hWght is the distance measure by which the cell is violation of
@@ -2367,24 +2540,18 @@ end subroutine int_spec_vol_dp_generic_plm
 
 
 !> Diagnose the fractional mass weighting in a layer that might be used with a Boussinesq calculation.
-subroutine diagnose_mass_weight_Z(z_t, z_b, bathyT, SSH, dz_neglect, MassWghtInterp, HI, &
-                                  MassWt_u, MassWt_v, MassWghtInterpVanOnly, h_nv)
+subroutine diagnose_mass_weight_Z(k, e_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, HI, MassWt_u_a, &
+                                  MassWt_v_a, MassWghtInterpVanOnly, h_nv)
+  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
   type(hor_index_type), intent(in)  :: HI !< A horizontal index type structure.
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: z_t !< Height at the top of the layer in depth units [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: z_b !< Height at the bottom of the layer [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: bathyT !< The depth of the bathymetry [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: SSH !< The sea surface height [Z ~> m]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
   real,                 intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
   integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  real, dimension(SZIB_(HI),SZJ_(HI)), &
-                        intent(inout) :: MassWt_u  !< The fractional mass weighting at u-points [nondim]
-  real, dimension(SZI_(HI),SZJB_(HI)), &
-                        intent(inout) :: MassWt_v  !< The fractional mass weighting at v-points [nondim]
+  type(RealArray_t),    intent(inout) :: MassWt_u_a  !< The fractional mass weighting at u-points [nondim]
+  type(RealArray_t),    intent(inout) :: MassWt_v_a  !< The fractional mass weighting at v-points [nondim]
   logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
   real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
@@ -2398,6 +2565,21 @@ subroutine diagnose_mass_weight_Z(z_t, z_b, bathyT, SSH, dz_neglect, MassWghtInt
   real :: massWeightNVonlyToggle    ! A non-dimensional toggle factor for only using mass weighting
   real :: h_nonvanished             ! nonvanished height [Z ~> m]
   integer :: Isq, Ieq, Jsq, Jeq, i, j
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: MassWt_u ! Layer k of MassWt_u_a [nondim]
+  real, dimension(:,:), contiguous, pointer :: MassWt_v ! Layer k of MassWt_v_a [nondim]
+  real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_b ! Height at the bottom of the layer [Z ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
+
+  call e_a%view(view3d)
+  z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+  call bathyT_a%view(bathyT)
+  call SSH_a%view(SSH)
+  call MassWt_u_a%view(view3d) ; MassWt_u(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call MassWt_v_a%view(view3d) ; MassWt_v(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
 
   Isq = HI%IscB ; Ieq = HI%IecB
   Jsq = HI%JscB ; Jeq = HI%JecB
