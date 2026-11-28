@@ -23,6 +23,7 @@ use MOM_tidal_forcing, only : tidal_forcing_CS
 use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs, accel_diag_ptrs
 use MOM_verticalGrid, only : verticalGrid_type
+use array_mod, only : RealArray_t
 use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_ALE, only: ALE_CS
 implicit none ; private
@@ -89,6 +90,9 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
     T_t, T_b    ! Top and bottom edge values for linear reconstructions
                 ! of temperature within each layer [C ~> degC].
   type(PressureForce_tv_type) :: tv_a ! Copies of the thermodynamic variables used by this call tree
+  type(RealArray_t) :: p_atm_a ! A copy of p_atm, if it is associated [R L2 T-2 ~> Pa]
+  type(RealArray_t) :: pbce_a  ! A copy of pbce, if it is present [L2 T-2 H-1 ~> m s-2 or m4 s-2 kg-1]
+  type(RealArray_t) :: eta_a   ! A copy of eta, if it is present [H ~> m or kg m-2]
 
   if (CS%Analytic_FV_PGF) then
     call PressureForce_FV_pre(h, tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_sal, e_tidal_eq, e_tidal_sal, &
@@ -98,10 +102,16 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   endif
 
   call tv_a%build_from(tv)
-  call PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, e_tidal_sal, &
-                        e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, rho_stanley_pgf, &
-                        T_t, T_b, S_t, S_b, pbce, eta)
+  if (associated(p_atm)) call p_atm_a%alloc(lb=LBOUND(p_atm), ub=UBOUND(p_atm), source=p_atm)
+  if (present(pbce)) call pbce_a%alloc(lb=LBOUND(pbce), ub=UBOUND(pbce), source=pbce)
+  if (present(eta)) call eta_a%alloc(lb=LBOUND(eta), ub=UBOUND(eta), source=eta)
+  call PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm_a, e_sal, e_tidal_eq, &
+                        e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, &
+                        rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce_a, eta_a)
   call tv_a%free()
+  if (present(pbce)) call pbce_a%copy2F(pbce)
+  if (present(eta)) call eta_a%copy2F(eta)
+  call p_atm_a%free() ; call pbce_a%free() ; call eta_a%free()
 
   if (CS%Analytic_FV_PGF) then
     call PressureForce_FV_post(G, GV, CS%PressureForce_FV, ADp, e_sal_diag, e_tidal_eq, e_tidal_sal, &
@@ -114,9 +124,9 @@ end subroutine PressureForce
 
 !> The implementation of PressureForce (the root of its call tree): calls the finite volume or
 !! Montgomery potential form of the pressure force, in its Boussinesq or non-Boussinesq version.
-subroutine PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
-                            e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
-                            rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
+subroutine PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm_a, e_sal, e_tidal_eq, &
+                            e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, rho_pgf, &
+                            rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce_a, eta_a)
   type(ocean_grid_type),   intent(in)  :: G    !< The ocean's grid structure
   type(verticalGrid_type), intent(in)  :: GV   !< The ocean's vertical grid structure
   type(unit_scale_type),   intent(in)  :: US   !< A dimensional unit scaling type
@@ -130,7 +140,7 @@ subroutine PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_at
   type(PressureForce_CS),  intent(inout) :: CS !< Pressure force control structure
   type(ALE_CS),            pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),   pointer     :: ADp !< Acceleration diagnostic pointers
-  real, dimension(:,:),    pointer     :: p_atm !< The pressure at the ice-ocean or
+  type(RealArray_t),       intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
                                                !! atmosphere-ocean interface [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJ_(G)), &
                            intent(inout) :: e_sal !< The bottom geopotential anomaly due to
@@ -162,36 +172,34 @@ subroutine PressureForce_TR(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_at
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                            intent(inout) :: T_t, T_b !< Top and bottom edge values for linear reconstructions
                                                !! of temperature within each layer [C ~> degC].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                 optional, intent(out) :: pbce !< The baroclinic pressure anomaly in each layer
+  type(RealArray_t),       intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each layer
                                                !! due to eta anomalies [L2 T-2 H-1 ~> m s-2 or m4 s-2 kg-1].
-  real, dimension(SZI_(G),SZJ_(G)), &
-                 optional, intent(out) :: eta  !< The bottom mass used to calculate PFu and PFv,
+  type(RealArray_t),       intent(inout) :: eta_a !< The bottom mass used to calculate PFu and PFv,
                                                !! [H ~> m or kg m-2], with any tidal contributions.
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
       call PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_FV%PF_FV_opts_CS, &
-                                  CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
+                                  CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal, e_tidal_eq, &
                                   e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
-                                  rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
+                                  rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce_a, eta_a)
     else
       call PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_FV%PF_FV_opts_CS, &
                                      CS%PressureForce_FV%SAL_CSp, CS%PressureForce_FV%tides_CSp, &
-                                     CS%PressureForce_FV%Time, ALE_CSp, ADp, p_atm, e_tidal_eq, e_tidal_sal, &
-                                     e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, T_t, T_b, S_t, S_b, pbce, &
-                                     eta)
+                                     CS%PressureForce_FV%Time, ALE_CSp, ADp, p_atm_a, e_tidal_eq, e_tidal_sal, &
+                                     e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, T_t, T_b, S_t, S_b, &
+                                     pbce_a, eta_a)
     endif
   else
     if (GV%Boussinesq) then
       call PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_Mont%PF_Mont_opts_CS, &
-                                    CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm, e_sal, &
-                                    e_tidal_eq, e_tidal_sal, pbce, eta)
+                                    CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, &
+                                    e_sal, e_tidal_eq, e_tidal_sal, pbce_a, eta_a)
     else
       call PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS%PressureForce_Mont%PF_Mont_opts_CS, &
                                        CS%PressureForce_Mont%SAL_CSp, CS%PressureForce_Mont%PFu_bc, &
-                                       CS%PressureForce_Mont%PFv_bc, p_atm, e_sal, e_tidal_eq, e_tidal_sal, &
-                                       pbce, eta)
+                                       CS%PressureForce_Mont%PFv_bc, p_atm_a, e_sal, e_tidal_eq, e_tidal_sal, &
+                                       pbce_a, eta_a)
     endif
   endif
 

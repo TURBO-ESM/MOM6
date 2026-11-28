@@ -7,6 +7,7 @@
 module MOM_PressureForce_FV
 
 use iso_c_binding, only : c_bool, c_int, c_double
+use array_mod, only : RealArray_t
 use MOM_debugging, only : hchksum, uvchksum
 use MOM_diag_mediator, only : post_data, register_diag_field
 use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
@@ -278,8 +279,8 @@ end subroutine record_PF_FV_opts_CS
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
 subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, tides_CSp, Time, ALE_CSp, ADp, &
-                                     p_atm, e_tidal_eq, e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, &
-                                     MassWt_v, T_t, T_b, S_t, S_b, pbce, eta)
+                                     p_atm_a, e_tidal_eq, e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, &
+                                     MassWt_v, T_t, T_b, S_t, S_b, pbce_a, eta_a)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -293,7 +294,7 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, 
   type(time_type),                            pointer     :: Time !< A pointer to the ocean model's clock.
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
-  real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
+  type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean
                                                            !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
     e_tidal_eq     !< The bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
@@ -316,10 +317,10 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, 
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
     T_t, T_b       !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
+  type(RealArray_t),                          intent(inout) :: pbce_a      !< The baroclinic pressure
                                                            !! anomaly in each layer due to eta anomalies
                                                            !! [L2 T-2 H-1 ~> m4 s-2 kg-1].
-  real, dimension(SZI_(G),SZJ_(G)),          optional, intent(out) :: eta !< The total column mass used to
+  type(RealArray_t),                          intent(inout) :: eta_a      !< The total column mass used to
                                                            !! calculate PFu and PFv [H ~> kg m-2].
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: p ! Interface pressure [R L2 T-2 ~> Pa].
@@ -408,6 +409,9 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, 
   real :: I_gEarth           ! The inverse of GV%g_Earth [T2 Z L-2 ~> s2 m-1]
   real :: alpha_anom         ! The in-situ specific volume, averaged over a
                              ! layer, less alpha_ref [R-1 ~> m3 kg-1].
+  real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m4 s-2 kg-1]
+  real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
@@ -449,6 +453,10 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, 
   EOSdom_u(1) = Isq - (G%IsdB-1) ; EOSdom_u(2) = Ieq - (G%IsdB-1)
   EOSdom_v(1) = is - (G%isd-1)   ; EOSdom_v(2) = ie - (G%isd-1)
 
+  nullify(p_atm, pbce, eta)
+  if (p_atm_a%associated()) call p_atm_a%view(p_atm)
+  if (pbce_a%associated()) call pbce_a%view(pbce)
+  if (eta_a%associated()) call eta_a%view(eta)
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S, T_use, S_use, T_tmp, S_tmp)
@@ -1038,11 +1046,11 @@ subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, 
     enddo
   endif
 
-  if (present(pbce)) then
+  if (pbce_a%associated()) then
     call set_pbce_nonBouss(p, tv_use, G, GV, US, CS%GFS_scale, pbce)
   endif
 
-  if (present(eta)) then
+  if (eta_a%associated()) then
     Pa_to_H = 1.0 / (GV%g_Earth * GV%H_to_RZ)
     if (use_p_atm) then
       !$OMP parallel do default(shared)
@@ -1100,9 +1108,9 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE_CSp, ADp, p_atm, e_sal, &
+subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal, &
                                   e_tidal_eq, e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, &
-                                  p_stanley, rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
+                                  p_stanley, rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce_a, eta_a)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -1114,7 +1122,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE
   type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
-  real, dimension(:,:),                       pointer     :: p_atm !< The pressure at the ice-ocean
+  type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean
                                                          !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
   real, dimension(SZI_(G),SZJ_(G)),           intent(inout) :: &
     e_sal          !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
@@ -1144,10 +1152,10 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
     T_t, T_b       !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), optional, intent(out) :: pbce !< The baroclinic pressure
+  type(RealArray_t),                          intent(inout) :: pbce_a      !< The baroclinic pressure
                                                          !! anomaly in each layer due to eta anomalies
                                                          !! [L2 T-2 H-1 ~> m s-2].
-  real, dimension(SZI_(G),SZJ_(G)),          optional, intent(out) :: eta !< The sea-surface height used to
+  type(RealArray_t),                          intent(inout) :: eta_a      !< The sea-surface height used to
                                                          !! calculate PFu and PFv [H ~> m], with any
                                                          !! tidal contributions.
   ! Local variables
@@ -1258,6 +1266,9 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE
   real :: wt_R          ! A weighting factor [nondim]
   real, parameter :: C1_6 = 1.0/6.0    ! A rational constant [nondim]
   real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
+  real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), pointer :: pbce ! pbce_a viewed as an array [L2 T-2 H-1 ~> m s-2]
+  real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
@@ -1292,6 +1303,10 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE
 
   ! TODO: This would be done outside of the function!
 
+  nullify(p_atm, pbce, eta)
+  if (p_atm_a%associated()) call p_atm_a%view(p_atm)
+  if (pbce_a%associated()) call pbce_a%view(pbce)
+  if (eta_a%associated()) call eta_a%view(eta)
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S, T_use, S_use, T_tmp, S_tmp, varT)
@@ -2109,7 +2124,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE
     !$omp end target data
   endif
 
-  if (present(pbce)) then
+  if (pbce_a%associated()) then
     call set_pbce_Bouss(e, tv_use, G, GV, US, rho0_set_pbce, CS%GFS_scale, pbce, nkblock=nkblock)
   endif
 
@@ -2122,7 +2137,7 @@ subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, ALE
   !$omp   map(delete: pa, dpa) &
   !$omp   map(delete: intx_pa, inty_pa, intx_dpa, inty_dpa, intz_dpa)
 
-  if (present(eta)) then
+  if (eta_a%associated()) then
     ! eta is the sea surface height relative to a time-invariant geoid, for comparison with
     ! what is used for eta in btstep.  See how e was calculated about 200 lines above.
     do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
