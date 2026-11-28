@@ -113,16 +113,17 @@ end subroutine record_PF_Mont_opts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp, PFu_bc_diag_a, &
-                                       PFv_bc_diag_a, p_atm_a, e_sal, e_tide_eq, e_tide_sal, pbce_a, eta_a)
+subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, PFu_bc_diag_a, &
+                                       PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, &
+                                       eta_a)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness, [H ~> kg m-2].
+  type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness, [H ~> kg m-2].
   type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables.
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration due to pressure gradients
+  type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration due to pressure gradients
                                                                  !! (equal to -dM/dx) [L T-2 ~> m s-2].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration due to pressure gradients
+  type(RealArray_t),                         intent(inout) :: PFv_a !< Meridional acceleration due to pressure gradients
                                                                  !! (equal to -dM/dy) [L T-2 ~> m s-2].
   type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
   type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
@@ -134,12 +135,12 @@ subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp
                                                                  !! gradients within layers [L T-2 ~> m s-2].
   type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
                                                                  !! atmosphere-ocean [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(out) :: &
-    e_sal       !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+  type(RealArray_t),                          intent(inout) :: &
+    e_sal_a     !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_eq_a !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_sal_a  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
                 !! specific to tides [Z ~> m].
   type(RealArray_t),                          intent(inout) :: pbce_a !< The baroclinic pressure anomaly in
                                                                  !! each layer due to free surface height anomalies,
@@ -183,6 +184,12 @@ subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), pointer :: PFu_bc_diag ! PFu_bc_diag_a viewed as an array [L T-2 ~> m s-2]
   real, dimension(:,:,:), pointer :: PFv_bc_diag ! PFv_bc_diag_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> kg m-2]
+  real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: PFv ! PFv_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:), contiguous, pointer :: e_sal ! e_sal_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: e_tide_eq ! e_tide_eq_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: e_tide_sal ! e_tide_sal_a viewed as an array [Z ~> m]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
   logical :: is_split        ! A flag indicating whether the pressure gradient terms are to be
@@ -210,6 +217,12 @@ subroutine PressureForce_Mont_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, SAL_CSp
   Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
   EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
 
+  call h_a%view(h)
+  call PFu_a%view(PFu)
+  call PFv_a%view(PFv)
+  call e_sal_a%view(e_sal)
+  call e_tide_eq_a%view(e_tide_eq)
+  call e_tide_sal_a%view(e_tide_sal)
   nullify(p_atm, pbce, eta, PFu_bc_diag, PFv_bc_diag)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (pbce_a%associated()) call pbce_a%view(pbce)
@@ -443,16 +456,16 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, &
-                                    e_sal, e_tide_eq, e_tide_sal, pbce_a, eta_a)
+subroutine PressureForce_Mont_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, PFu_bc_diag_a, PFv_bc_diag_a, &
+                                    p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> m].
+  type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness [H ~> m].
   type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables.
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration due to pressure gradients
+  type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration due to pressure gradients
                                                                  !! (equal to -dM/dx) [L T-2 ~> m s-2].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration due to pressure gradients
+  type(RealArray_t),                         intent(inout) :: PFv_a !< Meridional acceleration due to pressure gradients
                                                                  !! (equal to -dM/dy) [L T-2 ~> m s-2].
   type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
   type(RealArray_t),                          intent(inout) :: PFu_bc_diag_a !< Zonal accelerations due to
@@ -463,13 +476,13 @@ subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, PFu_bc_dia
                                                                  !! gradients within layers [L T-2 ~> m s-2].
   type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
                                                                 !! atmosphere-ocean [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_sal       !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from astronomical sources
+  type(RealArray_t),                          intent(in)  :: &
+    e_sal_a     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_eq_a !< Bottom geopotential anomaly due to tidal forces from astronomical sources
                 !! [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)),           intent(in)  :: &
-    e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_sal_a  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
                 !! specific to tides, in depth units [Z ~> m].
   type(RealArray_t),                          intent(inout) :: pbce_a      !< The baroclinic pressure anomaly in
                                                                 !! each layer due to free surface height anomalies
@@ -507,6 +520,12 @@ subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, PFu_bc_dia
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), pointer :: PFu_bc_diag ! PFu_bc_diag_a viewed as an array [L T-2 ~> m s-2]
   real, dimension(:,:,:), pointer :: PFv_bc_diag ! PFv_bc_diag_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> m]
+  real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: PFv ! PFv_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:), contiguous, pointer :: e_sal ! e_sal_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: e_tide_eq ! e_tide_eq_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: e_tide_sal ! e_tide_sal_a viewed as an array [Z ~> m]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_EOS         ! If true, density is calculated from T & S using
                              ! an equation of state.
@@ -529,6 +548,12 @@ subroutine PressureForce_Mont_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, PFu_bc_dia
   Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
   EOSdom(1) = Isq - (G%isd-1) ;  EOSdom(2) = G%iec+1 - (G%isd-1)
 
+  call h_a%view(h)
+  call PFu_a%view(PFu)
+  call PFv_a%view(PFv)
+  call e_sal_a%view(e_sal)
+  call e_tide_eq_a%view(e_tide_eq)
+  call e_tide_sal_a%view(e_tide_sal)
   nullify(p_atm, pbce, eta, PFu_bc_diag, PFv_bc_diag)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (pbce_a%associated()) call pbce_a%view(pbce)
