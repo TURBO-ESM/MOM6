@@ -22,6 +22,7 @@ use MOM_verticalGrid, only : verticalGrid_type
 use MOM_EOS, only : calculate_density, calculate_spec_vol, EOS_domain
 use MOM_density_integrals, only : int_density_dz, int_specific_vol_dp
 use MOM_density_integrals, only : int_density_dz_generic_plm, int_density_dz_generic_ppm
+use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_density_integrals, only : int_spec_vol_dp_generic_plm
 use MOM_density_integrals, only : int_density_dz_generic_pcm, int_spec_vol_dp_generic_pcm
 use MOM_density_integrals, only : diagnose_mass_weight_Z, diagnose_mass_weight_p
@@ -133,14 +134,14 @@ contains
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
+subroutine PressureForce_FV_nonBouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_tidal_eq, &
                                      e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, &
                                      T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> kg m-2]
-  type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables
+  type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
   type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
@@ -176,7 +177,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
                                                            !! calculate PFu and PFv [H ~> kg m-2].
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: p ! Interface pressure [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target :: &
+  real, dimension(:,:,:), pointer :: &
     T_tmp, &    ! Temporary array of temperatures where layers that are lighter
                 ! than the mixed layer have the mixed layer's properties [C ~> degC].
     S_tmp       ! Temporary array of salinities where layers that are lighter
@@ -265,7 +266,13 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
   logical :: do_more_k       ! If true, there are still points where a flatter interface remains to be found.
-  type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
+  type(PressureForce_tv_type), target :: tv_tmp_a ! A structure of temporary T & S.
+  type(PressureForce_tv_type), pointer :: tv_use ! tv_tmp_a, or tv_a when no layers are replaced.
+  real, dimension(:,:,:), pointer :: &
+    T, &        ! The potential temperature in tv_a [C ~> degC].
+    S, &        ! The salinity in tv_a [S ~> ppt].
+    T_use, &    ! T_tmp, or T when no layers are replaced [C ~> degC].
+    S_use       ! S_tmp, or S when no layers are replaced [S ~> ppt].
 
   real :: alpha_ref     ! A reference specific volume [R-1 ~> m3 kg-1] that is used
                         ! to reduce the impact of truncation errors.
@@ -297,7 +304,11 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   EOSdom_v(1) = is - (G%isd-1)   ; EOSdom_v(2) = ie - (G%isd-1)
 
   use_p_atm = associated(p_atm)
-  use_EOS = associated(tv%eqn_of_state)
+  use_EOS = associated(tv_a%eqn_of_state)
+  nullify(T, S, T_use, S_use, T_tmp, S_tmp)
+  if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
+  if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
+  tv_use => tv_tmp_a
   use_ALE = .false.
   if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
 
@@ -334,27 +345,29 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   ! layer.  These layers will be massless anyway, and it avoids any
   ! formal calculations with hydrostatically unstable profiles.
     if (nkmb>0) then
-      tv_tmp%T => T_tmp ; tv_tmp%S => S_tmp
-      tv_tmp%eqn_of_state => tv%eqn_of_state
-      do i=Isq,Ieq+1 ; p_ref(i) = tv%P_Ref ; enddo
+      call tv_tmp_a%T_a%allocView(T_tmp, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,nz])
+      call tv_tmp_a%S_a%allocView(S_tmp, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,nz])
+      T_use => T_tmp ; S_use => S_tmp
+      tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
+      do i=Isq,Ieq+1 ; p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
         do k=1,nkmb ; do i=Isq,Ieq+1
-          tv_tmp%T(i,j,k) = tv%T(i,j,k) ; tv_tmp%S(i,j,k) = tv%S(i,j,k)
+          T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
         enddo ; enddo
-        call calculate_density(tv%T(:,j,nkmb), tv%S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
-                               tv%eqn_of_state, EOSdom)
+        call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
+                               tv_a%eqn_of_state, EOSdom)
         do k=nkmb+1,nz ; do i=Isq,Ieq+1
           if (GV%Rlay(k) < Rho_cv_BL(i)) then
-            tv_tmp%T(i,j,k) = tv%T(i,j,nkmb) ; tv_tmp%S(i,j,k) = tv%S(i,j,nkmb)
+            T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
-            tv_tmp%T(i,j,k) = tv%T(i,j,k) ; tv_tmp%S(i,j,k) = tv%S(i,j,k)
+            T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
           endif
         enddo ; enddo
       enddo
     else
-      tv_tmp%T => tv%T ; tv_tmp%S => tv%S
-      tv_tmp%eqn_of_state => tv%eqn_of_state
+      T_use => T ; S_use => S
+      tv_use => tv_a
     endif
   endif
 
@@ -362,7 +375,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   if (CS%reset_intxpa_integral .and. .not.(use_ALE .and. ((CS%Recon_Scheme == 1) .or. &
       (CS%Recon_Scheme == 2) .or. (CS%Recon_Scheme == 3)))) then
     do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      T_b(i,j,k) = tv%T(i,j,k) ; S_b(i,j,k) = tv%S(i,j,k)
+      T_b(i,j,k) = T(i,j,k) ; S_b(i,j,k) = S(i,j,k)
     enddo ; enddo ; enddo
   endif
 
@@ -375,7 +388,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
           call int_spec_vol_dp_generic_plm( T_t(:,:,k), T_b(:,:,k), S_t(:,:,k), S_b(:,:,k), &
                     p(:,:,K), p(:,:,K+1), alpha_ref, dp_neglect, p(:,:,nz+1), G%HI, &
-                    tv%eqn_of_state, US, dza(:,:,k), intp_dza(:,:,k), intx_dza(:,:,k), inty_dza(:,:,k), &
+                    tv_a%eqn_of_state, US, dza(:,:,k), intp_dza(:,:,k), intx_dza(:,:,k), inty_dza(:,:,k), &
                     P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
         elseif ( CS%Recon_Scheme == 2 ) then
@@ -385,8 +398,8 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
         !            intx_dza(:,:,k), inty_dza(:,:,k), P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp)
         endif
       else
-        call int_specific_vol_dp(tv_tmp%T(:,:,k), tv_tmp%S(:,:,k), p(:,:,K), &
-                               p(:,:,K+1), alpha_ref, G%HI, tv%eqn_of_state, &
+        call int_specific_vol_dp(T_use(:,:,k), S_use(:,:,k), p(:,:,K), &
+                               p(:,:,K+1), alpha_ref, G%HI, tv_a%eqn_of_state, &
                                US, dza(:,:,k), intp_dza(:,:,k), intx_dza(:,:,k), &
                                inty_dza(:,:,k), bathyP=p(:,:,nz+1), P_surf=p(:,:,1), dP_tiny=dp_neglect, &
                                MassWghtInterp=CS%MassWghtInterp, &
@@ -499,7 +512,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
       enddo ; enddo
     else
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-        T_top(i,j) = tv%T(i,j,1) ; S_top(i,j) = tv%S(i,j,1)
+        T_top(i,j) = T(i,j,1) ; S_top(i,j) = S(i,j,1)
       enddo ; enddo
     endif
   endif
@@ -523,7 +536,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
           S5(m) = S5(1) + (S5(5)-S5(1))*wt_R
           p5(m) = p5(1) + (p5(5)-p5(1))*wt_R
         enddo !m
-        call calculate_spec_vol(T5, S5, p5, SpV5, tv%eqn_of_state, spv_ref=alpha_ref)
+        call calculate_spec_vol(T5, S5, p5, SpV5, tv_a%eqn_of_state, spv_ref=alpha_ref)
         ! See the Boussinesq calculation of inty_pa_cor for the derivation of the following expression.
         intx_za_cor(I,j) = C1_90 * (4.75*(SpV5(5)-SpV5(1)) + 5.5*(SpV5(4)-SpV5(2))) * dp_sfc
         ! Note the consistency with the linear form below because (4.75 + 5.5/2) / 90 = 1/12
@@ -545,7 +558,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
           S5(m) = S5(1) + (S5(5)-S5(1))*wt_R
           p5(m) = p5(1) + (p5(5)-p5(1))*wt_R
         enddo !m
-        call calculate_spec_vol(T5, S5, p5, SpV5, tv%eqn_of_state, spv_ref=alpha_ref)
+        call calculate_spec_vol(T5, S5, p5, SpV5, tv_a%eqn_of_state, spv_ref=alpha_ref)
         ! See the Boussinesq calculation of inty_pa_cor for the derivation of the following expression.
         inty_za_cor(i,J) = C1_90 * (4.75*(SpV5(5)-SpV5(1)) + 5.5*(SpV5(4)-SpV5(2))) * dp_sfc
       endif
@@ -686,7 +699,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
         T5(2) = 0.25*(3.0*T5(1) + T5(5)) ; T5(4) = 0.25*(3.0*T5(5) + T5(1)) ; T5(3) = 0.5*(T5(5) + T5(1))
         S5(2) = 0.25*(3.0*S5(1) + S5(5)) ; S5(4) = 0.25*(3.0*S5(5) + S5(1)) ; S5(3) = 0.5*(S5(5) + S5(1))
         p5(2) = 0.25*(3.0*p5(1) + p5(5)) ; p5(4) = 0.25*(3.0*p5(5) + p5(1)) ; p5(3) = 0.5*(p5(5) + p5(1))
-        call calculate_spec_vol(T5, S5, p5, SpV5, tv%eqn_of_state, spv_ref=alpha_ref)
+        call calculate_spec_vol(T5, S5, p5, SpV5, tv_a%eqn_of_state, spv_ref=alpha_ref)
 
         ! Note the consistency with the linear form below because (4.75 + 5.5/2) / 90 = 1/12
         intx_za_cor_ri(I,j) = C1_90 * (4.75*(SpV5(5)-SpV5(1)) + 5.5*(SpV5(4)-SpV5(2))) * &
@@ -788,7 +801,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
         T5(2) = 0.25*(3.0*T5(1) + T5(5)) ; T5(4) = 0.25*(3.0*T5(5) + T5(1)) ; T5(3) = 0.5*(T5(5) + T5(1))
         S5(2) = 0.25*(3.0*S5(1) + S5(5)) ; S5(4) = 0.25*(3.0*S5(5) + S5(1)) ; S5(3) = 0.5*(S5(5) + S5(1))
         p5(2) = 0.25*(3.0*p5(1) + p5(5)) ; p5(4) = 0.25*(3.0*p5(5) + p5(1)) ; p5(3) = 0.5*(p5(5) + p5(1))
-        call calculate_spec_vol(T5, S5, p5, SpV5, tv%eqn_of_state, spv_ref=alpha_ref)
+        call calculate_spec_vol(T5, S5, p5, SpV5, tv_a%eqn_of_state, spv_ref=alpha_ref)
 
         ! Note the consistency with the linear form below because (4.75 + 5.5/2) / 90 = 1/12
         inty_za_cor_ri(i,J) = C1_90 * (4.75*(SpV5(5)-SpV5(1)) + 5.5*(SpV5(4)-SpV5(2))) * &
@@ -854,8 +867,8 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
     if (use_EOS) then
       !$OMP parallel do default(shared) private(rho_in_situ)
       do j=Jsq,Jeq+1
-        call calculate_density(tv_tmp%T(:,j,1), tv_tmp%S(:,j,1), p(:,j,1), rho_in_situ, &
-                               tv%eqn_of_state, EOSdom)
+        call calculate_density(T_use(:,j,1), S_use(:,j,1), p(:,j,1), rho_in_situ, &
+                               tv_a%eqn_of_state, EOSdom)
 
         do i=Isq,Ieq+1
           dM(i,j) = (CS%GFS_scale - 1.0) * (p(i,j,1)*(1.0/rho_in_situ(i) - alpha_ref) + za(i,j,1))
@@ -880,7 +893,7 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
   endif
 
   if (present(pbce)) then
-    call set_pbce_nonBouss(p, tv_tmp, G, GV, US, CS%GFS_scale, pbce)
+    call set_pbce_nonBouss(p, tv_use, G, GV, US, CS%GFS_scale, pbce)
   endif
 
   if (present(eta)) then
@@ -929,6 +942,8 @@ subroutine PressureForce_FV_nonBouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, AD
       ADp%tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * GV%g_Earth * G%IdyCv(i,J)
     enddo ; enddo ; enddo ; endif
   endif
+
+  call tv_tmp_a%free()
 end subroutine PressureForce_FV_nonBouss
 
 !> \brief Boussinesq analytically-integrated finite volume form of pressure gradient
@@ -939,14 +954,14 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
+subroutine PressureForce_FV_Bouss(h, tv_a, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, e_sal, e_tidal_eq, &
                                   e_tidal_sal, e_sal_and_tide, e_sal_diag, MassWt_u, MassWt_v, p_stanley, &
                                   rho_pgf, rho_stanley_pgf, T_t, T_b, S_t, S_b, pbce, eta)
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)),  intent(in)  :: h   !< Layer thickness [H ~> m]
-  type(thermo_var_ptrs),                      intent(in)  :: tv  !< Thermodynamic variables
+  type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), intent(out) :: PFu !< Zonal acceleration [L T-2 ~> m s-2]
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), intent(out) :: PFv !< Meridional acceleration [L T-2 ~> m s-2]
   type(PressureForce_FV_CS),                  intent(in)  :: CS  !< Finite volume PGF control structure
@@ -1057,7 +1072,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   real, dimension(SZI_(G),SZJB_(G)) :: &
     delta_z_y           ! If using flattest interface for reset integral, store y interface differences [Z ~> m]
 
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), target :: &
+  real, dimension(:,:,:), pointer :: &
     T_tmp, &    ! Temporary array of temperatures where layers that are lighter
                 ! than the mixed layer have the mixed layer's properties [C ~> degC].
     S_tmp       ! Temporary array of salinities where layers that are lighter
@@ -1100,7 +1115,14 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
   logical :: do_more_k       ! If true, there are still points where a flatter interface remains to be found.
-  type(thermo_var_ptrs) :: tv_tmp! A structure of temporary T & S.
+  type(PressureForce_tv_type), target :: tv_tmp_a ! A structure of temporary T & S.
+  type(PressureForce_tv_type), pointer :: tv_use ! tv_tmp_a, or tv_a when no layers are replaced.
+  real, dimension(:,:,:), pointer :: &
+    T, &        ! The potential temperature in tv_a [C ~> degC].
+    S, &        ! The salinity in tv_a [S ~> ppt].
+    varT, &     ! The SGS variance of potential temperature in tv_a [C2 ~> degC2].
+    T_use, &    ! T_tmp, or T when no layers are replaced [C ~> degC].
+    S_use       ! S_tmp, or S when no layers are replaced [S ~> ppt].
   integer, dimension(2) :: EOSdom ! The i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_h ! The i-computational domain for the equation of state at tracer points
   integer, dimension(2) :: EOSdom_u ! The i-computational domain for the equation of state at u-velocity points
@@ -1124,7 +1146,12 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   ! TODO: This would be done outside of the function!
 
   use_p_atm = associated(p_atm)
-  use_EOS = associated(tv%eqn_of_state)
+  use_EOS = associated(tv_a%eqn_of_state)
+  nullify(T, S, T_use, S_use, T_tmp, S_tmp, varT)
+  if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
+  if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
+  if (tv_a%varT_a%associated()) call tv_a%varT_a%view(varT)
+  tv_use => tv_tmp_a
   use_ALE = .false.
   if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
 
@@ -1209,38 +1236,40 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       ! With a bulk mixed layer, replace the T & S of any layers that are lighter than the buffer
       ! layer with the properties of the buffer layer.  These layers will be massless anyway, and
       ! it avoids any formal calculations with hydrostatically unstable profiles.
-      tv_tmp%T => T_tmp ; tv_tmp%S => S_tmp
-      tv_tmp%eqn_of_state => tv%eqn_of_state
+      call tv_tmp_a%T_a%allocView(T_tmp, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,nz])
+      call tv_tmp_a%S_a%allocView(S_tmp, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,nz])
+      T_use => T_tmp ; S_use => S_tmp
+      tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
 
-      do i=Isq,Ieq+1 ; p_ref(i) = tv%P_Ref ; enddo
+      do i=Isq,Ieq+1 ; p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
         do k=1,nkmb ; do i=Isq,Ieq+1
-          tv_tmp%T(i,j,k) = tv%T(i,j,k) ; tv_tmp%S(i,j,k) = tv%S(i,j,k)
+          T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
         enddo ; enddo
-        call calculate_density(tv%T(:,j,nkmb), tv%S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
-                               tv%eqn_of_state, EOSdom)
+        call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
+                               tv_a%eqn_of_state, EOSdom)
 
         do k=nkmb+1,nz ; do i=Isq,Ieq+1
           if (GV%Rlay(k) < Rho_cv_BL(i)) then
-            tv_tmp%T(i,j,k) = tv%T(i,j,nkmb) ; tv_tmp%S(i,j,k) = tv%S(i,j,nkmb)
+            T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
-            tv_tmp%T(i,j,k) = tv%T(i,j,k) ; tv_tmp%S(i,j,k) = tv%S(i,j,k)
+            T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
           endif
         enddo ; enddo
       enddo
     else
-      tv_tmp%T => tv%T ; tv_tmp%S => tv%S
-      tv_tmp%eqn_of_state => tv%eqn_of_state
+      T_use => T ; S_use => S
+      tv_use => tv_a
     endif
-    !$omp target enter data map(to: tv_tmp, tv_tmp%T, tv_tmp%S)
+    !$omp target enter data map(to: tv_use, T_use, S_use)
   endif
 
   ! T_t, T_b, S_t and S_b were set by PressureForce_FV_pre when use_ALE and CS%Recon_Scheme is 1, 2 or 3.
   if (CS%reset_intxpa_integral .and. .not.(use_ALE .and. ((CS%Recon_Scheme == 1) .or. &
       (CS%Recon_Scheme == 2) .or. (CS%Recon_Scheme == 3)))) then
     do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      T_b(i,j,k) = tv%T(i,j,k) ; S_b(i,j,k) = tv%S(i,j,k)
+      T_b(i,j,k) = T(i,j,k) ; S_b(i,j,k) = S(i,j,k)
     enddo ; enddo ; enddo
   endif
 
@@ -1291,14 +1320,14 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
     ! assumed when regridding is activated. Otherwise, the previous version
     ! is used, whereby densities within each layer are constant no matter
     ! where the layers are located.
-    !$omp target enter data map(to: tv)
+    !$omp target enter data map(to: tv_a)
     do kstart=1,nz,nkblock
       kend = min(kstart+nkblock-1, nz)
       if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
-          call int_density_dz_generic_plm(kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+          call int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                     rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, G%bathyT, &
-                    G%HI, GV, tv%eqn_of_state, US, CS%use_stanley_pgf, dpa, intz_dpa, &
+                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa, intz_dpa, &
                     intx_dpa, inty_dpa, &
                     MassWghtInterp=CS%MassWghtInterp, &
                     use_inaccurate_form=CS%use_inaccurate_pgf_rho_anom, Z_0p=Z_0p, &
@@ -1306,9 +1335,9 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
                     niblock=CS%niblock_plm, njblock=CS%njblock_plm)
         elseif ( CS%Recon_Scheme == 2 ) then
           do k=kstart,kend
-          call int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
+          call int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
                     rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, G%bathyT, &
-                    G%HI, GV, tv%eqn_of_state, US, CS%use_stanley_pgf, dpa(:,:,k), intz_dpa(:,:,k), &
+                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa(:,:,k), intz_dpa(:,:,k), &
                     intx_dpa(:,:,k), inty_dpa(:,:,k), &
                     MassWghtInterp=CS%MassWghtInterp, Z_0p=Z_0p, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
@@ -1318,8 +1347,8 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         !$omp target update to(dpa, intx_dpa, inty_dpa, intz_dpa)
       else
         do k=kstart,kend
-        call int_density_dz(tv_tmp%T(:,:,k), tv_tmp%S(:,:,k), e(:,:,K), e(:,:,K+1), &
-                  rho_ref, rho0_int_density, GV%g_Earth, G%HI, tv%eqn_of_state, US, dpa(:,:,k), &
+        call int_density_dz(T_use(:,:,k), S_use(:,:,k), e(:,:,K), e(:,:,K+1), &
+                  rho_ref, rho0_int_density, GV%g_Earth, G%HI, tv_a%eqn_of_state, US, dpa(:,:,k), &
                   intz_dpa(:,:,k), intx_dpa(:,:,k), inty_dpa(:,:,k), G%bathyT, e(:,:,1), dz_neglect, &
                   CS%MassWghtInterp, Z_0p=Z_0p, &
                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
@@ -1338,7 +1367,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         enddo
       endif
     enddo
-    !$omp target exit data map(release: tv)
+    !$omp target exit data map(release: tv_a)
   else
     !$omp target data map(alloc: dz_geo)
     do k=1,nz
@@ -1411,7 +1440,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       enddo ; enddo
     else
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-        T_top(i,j) = tv%T(i,j,1) ; S_top(i,j) = tv%S(i,j,1)
+        T_top(i,j) = T(i,j,1) ; S_top(i,j) = S(i,j,1)
       enddo ; enddo
     endif
   endif
@@ -1426,7 +1455,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       ! P_surf_EOS here is consistent with the pressure that is used in the int_density_dz routines.
       do i=Isq,Ieq+1 ; p_surf_EOS(i) = -GxRho0*(e(i,j,1) - Z_0p(i,j)) ; enddo
       call calculate_density(T_top(:,j), S_top(:,j), p_surf_EOS, rho_top(:,j), &
-                             tv%eqn_of_state, EOSdom, rho_ref=rho_ref)
+                             tv_a%eqn_of_state, EOSdom, rho_ref=rho_ref)
     enddo
 
     if (CS%debug) then
@@ -1460,7 +1489,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
             S5(m) = S5(1) + (S5(5)-S5(1))*wt_R
             p5(m) = p5(1) + (p5(5)-p5(1))*wt_R
           enddo !m
-          call calculate_density(T5, S5, p5, r5, tv%eqn_of_state, rho_ref=rho_ref)
+          call calculate_density(T5, S5, p5, r5, tv_a%eqn_of_state, rho_ref=rho_ref)
 
           ! Use a trapezoidal rule integral of the hydrostatic equation to determine the pressure
           ! anomalies at 5 equally spaced points along the interface, and then use Boole's rule
@@ -1496,7 +1525,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
             S5(m) = S5(1) + (S5(5)-S5(1))*wt_R
             p5(m) = p5(1) + (p5(5)-p5(1))*wt_R
           enddo !m
-          call calculate_density(T5, S5, p5, r5, tv%eqn_of_state, rho_ref=rho_ref)
+          call calculate_density(T5, S5, p5, r5, tv_a%eqn_of_state, rho_ref=rho_ref)
 
           ! Use a trapezoidal rule integral of the hydrostatic equation to determine the pressure
           ! anomalies at 5 equally spaced points along the interface, and then use Boole's rule
@@ -1694,7 +1723,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         T5(2) = 0.25*(3.0*T5(1) + T5(5)) ; T5(4) = 0.25*(3.0*T5(5) + T5(1)) ; T5(3) = 0.5*(T5(5) + T5(1))
         S5(2) = 0.25*(3.0*S5(1) + S5(5)) ; S5(4) = 0.25*(3.0*S5(5) + S5(1)) ; S5(3) = 0.5*(S5(5) + S5(1))
         p5(2) = 0.25*(3.0*p5(1) + p5(5)) ; p5(4) = 0.25*(3.0*p5(5) + p5(1)) ; p5(3) = 0.5*(p5(5) + p5(1))
-        call calculate_density(T5, S5, p5, r5, tv%eqn_of_state, rho_ref=rho_ref)
+        call calculate_density(T5, S5, p5, r5, tv_a%eqn_of_state, rho_ref=rho_ref)
 
         ! Note the consistency with the linear form below because (4.75 + 5.5/2) / 90 = 1/12
         intx_pa_cor_ri(I,j) = C1_90 * (4.75*(r5(5)-r5(1)) + 5.5*(r5(4)-r5(2))) * dgeo_x(I,j) - &
@@ -1803,7 +1832,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         T5(2) = 0.25*(3.0*T5(1) + T5(5)) ; T5(4) = 0.25*(3.0*T5(5) + T5(1)) ; T5(3) = 0.5*(T5(5) + T5(1))
         S5(2) = 0.25*(3.0*S5(1) + S5(5)) ; S5(4) = 0.25*(3.0*S5(5) + S5(1)) ; S5(3) = 0.5*(S5(5) + S5(1))
         p5(2) = 0.25*(3.0*p5(1) + p5(5)) ; p5(4) = 0.25*(3.0*p5(5) + p5(1)) ; p5(3) = 0.5*(p5(5) + p5(1))
-        call calculate_density(T5, S5, p5, r5, tv%eqn_of_state, rho_ref=rho_ref)
+        call calculate_density(T5, S5, p5, r5, tv_a%eqn_of_state, rho_ref=rho_ref)
 
         ! Note the consistency with the linear form below because (4.75 + 5.5/2) / 90 = 1/12
         inty_pa_cor_ri(i,J) = C1_90 * (4.75*(r5(5)-r5(1)) + 5.5*(r5(4)-r5(2))) * dgeo_y(i,J) - &
@@ -1829,7 +1858,7 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   ! Eventually, they should be set up *outside* of the function.
 
   !$omp target enter data if(use_EOS) &
-  !$omp   map(to: tv, EOSdom2d)
+  !$omp   map(to: tv_a, EOSdom2d)
 
   ! NOTE: e_sal condition could be sharpened, but this is close enough.
   !$omp target enter data map(to: e_tidal_eq, e_tidal_sal, e_sal_and_tide) if (CS%tides)
@@ -1892,8 +1921,8 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       !$omp target data map(alloc: rho_in_situ)
 
       if (use_p_atm) then
-        call calculate_density(tv_tmp%T(:,:,1), tv_tmp%S(:,:,1), p_atm, rho_in_situ, &
-                               tv%eqn_of_state, EOSdom2d)
+        call calculate_density(T_use(:,:,1), S_use(:,:,1), p_atm, rho_in_situ, &
+                               tv_a%eqn_of_state, EOSdom2d)
       else
         !$omp target data map(alloc: p0)
 
@@ -1904,8 +1933,8 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
         enddo ; enddo
         !$omp end target
 
-        call calculate_density(tv_tmp%T(:,:,1), tv_tmp%S(:,:,1), p0, rho_in_situ, &
-                               tv%eqn_of_state, EOSdom2d)
+        call calculate_density(T_use(:,:,1), S_use(:,:,1), p0, rho_in_situ, &
+                               tv_a%eqn_of_state, EOSdom2d)
         !$omp end target data
       endif
 
@@ -1934,11 +1963,11 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
   endif
 
   if (present(pbce)) then
-    call set_pbce_Bouss(e, tv_tmp, G, GV, US, rho0_set_pbce, CS%GFS_scale, pbce, nkblock=nkblock)
+    call set_pbce_Bouss(e, tv_use, G, GV, US, rho0_set_pbce, CS%GFS_scale, pbce, nkblock=nkblock)
   endif
 
   !$omp target exit data if (use_EOS) &
-  !$omp   map(delete:tv_tmp, tv_tmp%T, tv_tmp%S, tv, tv%eqn_of_state, EOSdom2d)
+  !$omp   map(delete:tv_use, T_use, S_use, tv_a, tv_a%eqn_of_state, EOSdom2d)
 
   !$omp target exit data map(delete: Z_0p) if (use_EOS)
 
@@ -1998,14 +2027,14 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
     endif
     if (CS%id_rho_pgf>0) then
       do k=1,nz ; do j=js,je
-        call calculate_density(tv%T(:,j,k), tv%S(:,j,k), p_stanley(:,j,k), zeros, &
-                               zeros, zeros, rho_pgf(:,j,k), tv%eqn_of_state, EOSdom_h)
+        call calculate_density(T(:,j,k), S(:,j,k), p_stanley(:,j,k), zeros, &
+                               zeros, zeros, rho_pgf(:,j,k), tv_a%eqn_of_state, EOSdom_h)
       enddo ; enddo
     endif
     if (CS%id_rho_stanley_pgf>0) then
       do k=1,nz ; do j=js,je
-        call calculate_density(tv%T(:,j,k), tv%S(:,j,k), p_stanley(:,j,k), tv%varT(:,j,k), &
-                               zeros, zeros, rho_stanley_pgf(:,j,k), tv%eqn_of_state, EOSdom_h)
+        call calculate_density(T(:,j,k), S(:,j,k), p_stanley(:,j,k), varT(:,j,k), &
+                               zeros, zeros, rho_stanley_pgf(:,j,k), tv_a%eqn_of_state, EOSdom_h)
       enddo ; enddo
     endif
   endif
@@ -2067,6 +2096,8 @@ subroutine PressureForce_FV_Bouss(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, 
       enddo ; enddo ; enddo ; endif
     endif
   endif
+
+  call tv_tmp_a%free()
 end subroutine PressureForce_FV_Bouss
 
 !> The Fortran-only work the finite volume forms need done before them.  With GV%Boussinesq,

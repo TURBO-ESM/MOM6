@@ -1,12 +1,14 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 #include <do_concurrent_compat.h>
 
 !> Provides integrals of density
 module MOM_density_integrals
 
+use array_mod,            only : RealArray_t
 use MOM_EOS,              only : EOS_type
 use MOM_EOS,              only : EOS_quadrature, EOS_domain
 use MOM_EOS,              only : analytic_int_density_dz
@@ -40,6 +42,25 @@ public diagnose_mass_weight_Z, diagnose_mass_weight_p
 real, parameter :: wt_t(5) = [1.0, 0.75, 0.5, 0.25, 0.0] !< Top weights [nondim]
 real, parameter :: wt_b(5) = [0.0, 0.25, 0.5, 0.75, 1.0] !< Bottom weights [nondim]
 !$omp declare target to(wt_t, wt_b)
+
+!> A container-based shadow of the thermo_var_ptrs fields used within the PressureForce call
+!! tree, so that they can be bridge-ready without converting the shared thermo_var_ptrs itself.
+type, public :: PressureForce_tv_type
+  type(RealArray_t) :: T_a       !< Potential temperature [C ~> degC].
+  type(RealArray_t) :: S_a       !< Salinity [PSU] or [gSalt/kg], generically [S ~> ppt].
+  type(RealArray_t) :: varT_a    !< SGS variance of potential temperature [C2 ~> degC2].
+  type(RealArray_t) :: varS_a    !< SGS variance of salinity [S2 ~> ppt2].
+  type(RealArray_t) :: covarTS_a !< SGS covariance of salinity and potential
+                                 !! temperature [C S ~> degC ppt].
+  real :: P_Ref = 0.0            !<   The coordinate-density reference pressure [R L2 T-2 ~> Pa].
+                                 !! This is the pressure used to calculate Rml from
+                                 !! T and S when eqn_of_state is associated.
+  type(EOS_type), pointer :: eqn_of_state => NULL() !< Type that indicates the
+                                 !! equation of state to use.
+contains
+  procedure :: build_from => PressureForce_tv_build_from !< Copy in the associated fields
+  procedure :: free       => PressureForce_tv_free       !< Free every allocated field
+end type PressureForce_tv_type
 
 contains
 
@@ -423,7 +444,7 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(kstart, kend, tv, T_t, T_b, S_t, S_b, e, rho_ref, &
+subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, rho_ref, &
                                       rho_0, G_e, dz_subroundoff, bathyT, HI, GV, EOS, US, use_stanley_eos, dpa, &
                                       intz_dpa, intx_dpa, inty_dpa, MassWghtInterp, &
                                       use_inaccurate_form, Z_0p, MassWghtInterpVanOnly, h_nv, &
@@ -432,7 +453,7 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv, T_t, T_b, S_t, S_b, e, r
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the input arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
-  type(thermo_var_ptrs), intent(in) :: tv  !< Thermodynamic variables
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
                         intent(in)  :: T_t !< Potential temperature at the cell top [C ~> degC]
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
@@ -539,15 +560,15 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv, T_t, T_b, S_t, S_b, e, r
   use_covarTS = .false.
   use_varS = .false.
   if (use_stanley_eos) then
-    use_varT = associated(tv%varT)
-    use_covarTS = associated(tv%covarTS)
-    use_varS = associated(tv%varS)
+    use_varT = tv_a%varT_a%associated()
+    use_covarTS = tv_a%covarTS_a%associated()
+    use_varS = tv_a%varS_a%associated()
   endif
   ! 1. Compute vertical integrals
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
   if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
   if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-  call generic_plm_update_dpa(ni_block, nj_block, kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+  call generic_plm_update_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                               z0pres, dpa, intz_dpa, GxRho, G_e, &
                               use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
                               rho_ref, EOS, HI, GV)
@@ -557,7 +578,7 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv, T_t, T_b, S_t, S_b, e, r
     ni_block = Ieq-Isq+1 ; nj_block = HI%jec-HI%jsc+1
     if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
     if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-    call generic_plm_update_intx_dpa(ni_block, nj_block, kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+    call generic_plm_update_intx_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                                      bathyT, z0pres, dpa, intx_dpa, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                      use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
@@ -569,7 +590,7 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv, T_t, T_b, S_t, S_b, e, r
     ni_block = HI%iec-HI%isc+1 ; nj_block = Jeq-Jsq+1
     if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
     if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-    call generic_plm_update_inty_dpa(ni_block, nj_block, kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+    call generic_plm_update_inty_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                                      bathyT, z0pres, dpa, inty_dpa, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                      use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
@@ -582,7 +603,7 @@ end subroutine int_density_dz_generic_plm
 
 !> Computes the vertical (in-layer) integral of the pressure anomaly for a PLM reconstruction by
 !! 5-point Boole's-rule quadrature, filling dpa and optionally its vertical integral intz_dpa.
-subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                                   z0pres, dpa, intz_dpa, GxRho, G_e, &
                                   use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
                                   rho_ref, EOS, HI, GV)
@@ -592,8 +613,8 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv, T_t, T_b, 
   integer,              intent(in)  :: kend !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
-  type(thermo_var_ptrs), intent(in) :: tv  !< Thermodynamic variables, used for the sub-grid
-                                           !! T and S variances when the Stanley EOS is active
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
+                                                  !! T and S variances when the Stanley EOS is active
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
                         intent(in)  :: T_t !< Potential temperature at the top of the layer [C ~> degC]
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
@@ -643,9 +664,18 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv, T_t, T_b, 
   real :: dz                        ! Layer thickness at a tracer point [Z ~> m]
   real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
   integer, dimension(3,2) :: EOSdom_h5  ! The 5-point h-point computational domain for the equation of state
+  real, dimension(:,:,:), pointer :: &
+    varT, &     ! The SGS variance of potential temperature in tv_a [C2 ~> degC2].
+    covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
+                ! [C S ~> degC ppt].
+    varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, n, jstart, jend, istart, iend, ii, jj, k
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+  nullify(varT, covarTS, varS)
+  if (use_varT) call tv_a%varT_a%view(varT)
+  if (use_covarTS) call tv_a%covarTS_a%view(covarTS)
+  if (use_varS) call tv_a%varS_a%view(varS)
 
   !$omp target enter data map(alloc: T5, S5, T25, TS5, S25, p5, r5, u5)
 
@@ -669,9 +699,9 @@ subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv, T_t, T_b, 
         S5((ii-1)*5+n,jj,k) = wt_t(n) * S_t(i,j,k) + wt_b(n) * S_b(i,j,k)
         T5((ii-1)*5+n,jj,k) = wt_t(n) * T_t(i,j,k) + wt_b(n) * T_b(i,j,k)
       enddo
-      if (use_varT)    T25((ii-1)*5+1:(ii-1)*5+5,jj,k) = tv%varT(i,j,k)
-      if (use_covarTS) TS5((ii-1)*5+1:(ii-1)*5+5,jj,k) = tv%covarTS(i,j,k)
-      if (use_varS)    S25((ii-1)*5+1:(ii-1)*5+5,jj,k) = tv%varS(i,j,k)
+      if (use_varT)    T25((ii-1)*5+1:(ii-1)*5+5,jj,k) = varT(i,j,k)
+      if (use_covarTS) TS5((ii-1)*5+1:(ii-1)*5+5,jj,k) = covarTS(i,j,k)
+      if (use_varS)    S25((ii-1)*5+1:(ii-1)*5+5,jj,k) = varS(i,j,k)
     enddo
 
     EOSdom_h5(1,1) = 1 ; EOSdom_h5(1,2) = 5*(iend-istart+1)
@@ -739,7 +769,7 @@ end subroutine generic_plm_update_dpa
 
 !> Computes the integral in the x-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling intx_dpa.
-subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                                        bathyT, z0pres, dpa, intx_dpa, GxRho, G_e, dz_subroundoff, &
                                        massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                        use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
@@ -750,8 +780,8 @@ subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv, T_t, 
   integer,              intent(in)  :: kend !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
-  type(thermo_var_ptrs), intent(in) :: tv  !< Thermodynamic variables, used for the sub-grid
-                                           !! T and S variances when the Stanley EOS is active
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
+                                                  !! T and S variances when the Stanley EOS is active
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
                         intent(in)  :: T_t !< Potential temperature at the top of the layer [C ~> degC]
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
@@ -819,9 +849,18 @@ subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv, T_t, 
   real :: Ttl, Tbl, Ttr, Tbr        ! Temperatures at the velocity cell corners [C ~> degC]
   real :: Stl, Sbl, Str, Sbr        ! Salinities at the velocity cell corners [S ~> ppt]
   integer, dimension(3,2) :: EOSdom_q15 ! The 3x5-point q-point computational domain for the equation of state
+  real, dimension(:,:,:), pointer :: &
+    varT, &     ! The SGS variance of potential temperature in tv_a [C2 ~> degC2].
+    covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
+                ! [C S ~> degC ppt].
+    varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+  nullify(varT, covarTS, varS)
+  if (use_varT) call tv_a%varT_a%view(varT)
+  if (use_covarTS) call tv_a%covarTS_a%view(covarTS)
+  if (use_varS) call tv_a%varS_a%view(varS)
 
   !$omp target enter data map(alloc: T15, S15, T215, TS15, S215, p15, r15, dz_x)
 
@@ -906,9 +945,9 @@ subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv, T_t, 
           S15(pos+n,jj,k) = wt_t(n) * S15(pos+1,jj,k) + wt_b(n) * S15(pos+5,jj,k)
           T15(pos+n,jj,k) = wt_t(n) * T15(pos+1,jj,k) + wt_b(n) * T15(pos+5,jj,k)
         enddo
-        if (use_varT) T215(pos+1:pos+5,jj,k) = (w_left*tv%varT(i,j,k)) + (w_right*tv%varT(i+1,j,k))
-        if (use_covarTS) TS15(pos+1:pos+5,jj,k) = (w_left*tv%covarTS(i,j,k)) + (w_right*tv%covarTS(i+1,j,k))
-        if (use_varS) S215(pos+1:pos+5,jj,k) = (w_left*tv%varS(i,j,k)) + (w_right*tv%varS(i+1,j,k))
+        if (use_varT) T215(pos+1:pos+5,jj,k) = (w_left*varT(i,j,k)) + (w_right*varT(i+1,j,k))
+        if (use_covarTS) TS15(pos+1:pos+5,jj,k) = (w_left*covarTS(i,j,k)) + (w_right*covarTS(i+1,j,k))
+        if (use_varS) S215(pos+1:pos+5,jj,k) = (w_left*varS(i,j,k)) + (w_right*varS(i+1,j,k))
       enddo
     enddo
 
@@ -969,7 +1008,7 @@ end subroutine generic_plm_update_intx_dpa
 
 !> Computes the integral in the y-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling inty_dpa.
-subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv, T_t, T_b, S_t, S_b, e, &
+subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv_a, T_t, T_b, S_t, S_b, e, &
                                        bathyT, z0pres, dpa, inty_dpa, GxRho, G_e, dz_subroundoff, &
                                        massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                        use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, &
@@ -980,8 +1019,8 @@ subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv, T_t, 
   integer,              intent(in)  :: kend !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
-  type(thermo_var_ptrs), intent(in) :: tv  !< Thermodynamic variables, used for the sub-grid
-                                           !! T and S variances when the Stanley EOS is active
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
+                                                  !! T and S variances when the Stanley EOS is active
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
                         intent(in)  :: T_t !< Potential temperature at the top of the layer [C ~> degC]
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
@@ -1049,9 +1088,18 @@ subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv, T_t, 
   real :: Ttl, Tbl, Ttr, Tbr        ! Temperatures at the velocity cell corners [C ~> degC]
   real :: Stl, Sbl, Str, Sbr        ! Salinities at the velocity cell corners [S ~> ppt]
   integer, dimension(3,2) :: EOSdom_h15 ! The 3x5-point h-point computational domain for the equation of state
+  real, dimension(:,:,:), pointer :: &
+    varT, &     ! The SGS variance of potential temperature in tv_a [C2 ~> degC2].
+    covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
+                ! [C S ~> degC ppt].
+    varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+  nullify(varT, covarTS, varS)
+  if (use_varT) call tv_a%varT_a%view(varT)
+  if (use_covarTS) call tv_a%covarTS_a%view(covarTS)
+  if (use_varS) call tv_a%varS_a%view(varS)
 
   !$omp target enter data map(alloc: T15, S15, T215, TS15, S215, p15, r15, dz_y)
 
@@ -1136,9 +1184,9 @@ subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv, T_t, 
           S15(pos+n,jj,k) = wt_t(n) * S15(pos+1,jj,k) + wt_b(n) * S15(pos+5,jj,k)
           T15(pos+n,jj,k) = wt_t(n) * T15(pos+1,jj,k) + wt_b(n) * T15(pos+5,jj,k)
         enddo
-        if (use_varT) T215(pos+1:pos+5,jj,k) = (w_left*tv%varT(i,j,k)) + (w_right*tv%varT(i,j+1,k))
-        if (use_covarTS) TS15(pos+1:pos+5,jj,k) = (w_left*tv%covarTS(i,j,k)) + (w_right*tv%covarTS(i,j+1,k))
-        if (use_varS) S215(pos+1:pos+5,jj,k) = (w_left*tv%varS(i,j,k)) + (w_right*tv%varS(i,j+1,k))
+        if (use_varT) T215(pos+1:pos+5,jj,k) = (w_left*varT(i,j,k)) + (w_right*varT(i,j+1,k))
+        if (use_covarTS) TS15(pos+1:pos+5,jj,k) = (w_left*covarTS(i,j,k)) + (w_right*covarTS(i,j+1,k))
+        if (use_varS) S215(pos+1:pos+5,jj,k) = (w_left*varS(i,j,k)) + (w_right*varS(i,j+1,k))
       enddo
     enddo
 
@@ -1198,14 +1246,14 @@ end subroutine generic_plm_update_inty_dpa
 
 !> Compute pressure gradient force integrals for layer "k" and the case where T and S
 !! are parabolic profiles
-subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
+subroutine int_density_dz_generic_ppm(k, tv_a, T_t, T_b, S_t, S_b, e, &
                                       rho_ref, rho_0, G_e, dz_subroundoff, bathyT, HI, GV, EOS, US, use_stanley_eos, &
                                       dpa, intz_dpa, intx_dpa, inty_dpa, MassWghtInterp, Z_0p, &
                                       MassWghtInterpVanOnly, h_nv)
   integer,              intent(in)  :: k   !< Layer index to calculate integrals for
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the input arrays
   type(verticalGrid_type), intent(in) :: GV !< Vertical grid structure
-  type(thermo_var_ptrs), intent(in) :: tv  !< Thermodynamic variables
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
                         intent(in)  :: T_t !< Potential temperature at the cell top [C ~> degC]
   real, dimension(SZI_(HI),SZJ_(HI),SZK_(GV)), &
@@ -1311,11 +1359,21 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
   integer, dimension(2) :: EOSdom_h5  ! The 5-point h-point i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_q15 ! The 3x5-point q-point i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_h15 ! The 3x5-point h-point i-computational domain for the equation of state
+  real, dimension(:,:,:), pointer :: &
+    T, &        ! The potential temperature in tv_a [C ~> degC].
+    S, &        ! The salinity in tv_a [S ~> ppt].
+    varT, &     ! The SGS variance of potential temperature in tv_a [C2 ~> degC2].
+    covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
+                ! [C S ~> degC ppt].
+    varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, m, n, pos
   logical :: use_PPM ! If false, assume zero curvature in reconstruction, i.e. PLM
   logical :: use_varT, use_varS, use_covarTS ! Logicals for SGS variances fields
 
   Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+  nullify(T, S, varT, covarTS, varS)
+  if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
+  if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
 
   GxRho = G_e * rho_0
   if (present(Z_0p)) then
@@ -1348,10 +1406,13 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
   use_covarTS = .false.
   use_varS = .false.
   if (use_stanley_eos) then
-    use_varT = associated(tv%varT)
-    use_covarTS = associated(tv%covarTS)
-    use_varS = associated(tv%varS)
+    use_varT = tv_a%varT_a%associated()
+    use_covarTS = tv_a%covarTS_a%associated()
+    use_varS = tv_a%varS_a%associated()
   endif
+  if (use_varT) call tv_a%varT_a%view(varT)
+  if (use_covarTS) call tv_a%covarTS_a%view(covarTS)
+  if (use_varS) call tv_a%varS_a%view(varS)
 
   T25(:) = 0.
   TS5(:) = 0.
@@ -1375,8 +1436,8 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
     do i=Isq,Ieq+1
       if (use_PPM) then
         ! Curvature coefficient of the parabolas
-        s6 = 3.0 * ( 2.0*tv%S(i,j,k) - ( S_t(i,j,k) + S_b(i,j,k) ) )
-        t6 = 3.0 * ( 2.0*tv%T(i,j,k) - ( T_t(i,j,k) + T_b(i,j,k) ) )
+        s6 = 3.0 * ( 2.0*S(i,j,k) - ( S_t(i,j,k) + S_b(i,j,k) ) )
+        t6 = 3.0 * ( 2.0*T(i,j,k) - ( T_t(i,j,k) + T_b(i,j,k) ) )
       endif
       dz = e(i,j,K) - e(i,j,K+1)
       do n=1,5
@@ -1386,9 +1447,9 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
         T5(I*5+n) = wt_t(n) * T_t(i,j,k) + wt_b(n) * ( T_b(i,j,k) + t6 * wt_t(n) )
       enddo
       if (use_stanley_eos) then
-        if (use_varT) T25(I*5+1:I*5+5) = tv%varT(i,j,k)
-        if (use_covarTS) TS5(I*5+1:I*5+5) = tv%covarTS(i,j,k)
-        if (use_varS) S25(I*5+1:I*5+5) = tv%varS(i,j,k)
+        if (use_varT) T25(I*5+1:I*5+5) = varT(i,j,k)
+        if (use_covarTS) TS5(I*5+1:I*5+5) = covarTS(i,j,k)
+        if (use_varS) S25(I*5+1:I*5+5) = varS(i,j,k)
       endif
     enddo
 
@@ -1438,21 +1499,21 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
         iDenom = 1./( hWght*(hR + hL) + hL*hR )
         Ttl = ( (hWght*hR)*T_t(i+1,j,k) + (hWght*hL + hR*hL)*T_t(i,j,k) ) * iDenom
         Tbl = ( (hWght*hR)*T_b(i+1,j,k) + (hWght*hL + hR*hL)*T_b(i,j,k) ) * iDenom
-        Tml = ( (hWght*hR)*tv%T(i+1,j,k)+ (hWght*hL + hR*hL)*tv%T(i,j,k) ) * iDenom
+        Tml = ( (hWght*hR)*T(i+1,j,k)+ (hWght*hL + hR*hL)*T(i,j,k) ) * iDenom
         Ttr = ( (hWght*hL)*T_t(i,j,k) + (hWght*hR + hR*hL)*T_t(i+1,j,k) ) * iDenom
         Tbr = ( (hWght*hL)*T_b(i,j,k) + (hWght*hR + hR*hL)*T_b(i+1,j,k) ) * iDenom
-        Tmr = ( (hWght*hL)*tv%T(i,j,k) + (hWght*hR + hR*hL)*tv%T(i+1,j,k) ) * iDenom
+        Tmr = ( (hWght*hL)*T(i,j,k) + (hWght*hR + hR*hL)*T(i+1,j,k) ) * iDenom
         Stl = ( (hWght*hR)*S_t(i+1,j,k) + (hWght*hL + hR*hL)*S_t(i,j,k) ) * iDenom
         Sbl = ( (hWght*hR)*S_b(i+1,j,k) + (hWght*hL + hR*hL)*S_b(i,j,k) ) * iDenom
-        Sml = ( (hWght*hR)*tv%S(i+1,j,k) + (hWght*hL + hR*hL)*tv%S(i,j,k) ) * iDenom
+        Sml = ( (hWght*hR)*S(i+1,j,k) + (hWght*hL + hR*hL)*S(i,j,k) ) * iDenom
         Str = ( (hWght*hL)*S_t(i,j,k) + (hWght*hR + hR*hL)*S_t(i+1,j,k) ) * iDenom
         Sbr = ( (hWght*hL)*S_b(i,j,k) + (hWght*hR + hR*hL)*S_b(i+1,j,k) ) * iDenom
-        Smr = ( (hWght*hL)*tv%S(i,j,k) + (hWght*hR + hR*hL)*tv%S(i+1,j,k) ) * iDenom
+        Smr = ( (hWght*hL)*S(i,j,k) + (hWght*hR + hR*hL)*S(i+1,j,k) ) * iDenom
       else
         Ttl = T_t(i,j,k) ; Tbl = T_b(i,j,k) ; Ttr = T_t(i+1,j,k) ; Tbr = T_b(i+1,j,k)
-        Tml = tv%T(i,j,k) ; Tmr = tv%T(i+1,j,k)
+        Tml = T(i,j,k) ; Tmr = T(i+1,j,k)
         Stl = S_t(i,j,k) ; Sbl = S_b(i,j,k) ; Str = S_t(i+1,j,k) ; Sbr = S_b(i+1,j,k)
-        Sml = tv%S(i,j,k) ; Smr = tv%S(i+1,j,k)
+        Sml = S(i,j,k) ; Smr = S(i+1,j,k)
       endif
 
       do m=2,4
@@ -1490,9 +1551,9 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
           T15(pos+n) = wt_t(n) * T_top + wt_b(n) * ( T_bot + t6 * wt_t(n) )
         enddo
         if (use_stanley_eos) then
-          if (use_varT) T215(pos+1:pos+5) = (w_left*tv%varT(i,j,k)) + (w_right*tv%varT(i+1,j,k))
-          if (use_covarTS) TS15(pos+1:pos+5) = (w_left*tv%covarTS(i,j,k)) + (w_right*tv%covarTS(i+1,j,k))
-          if (use_varS) S215(pos+1:pos+5) = (w_left*tv%varS(i,j,k)) + (w_right*tv%varS(i+1,j,k))
+          if (use_varT) T215(pos+1:pos+5) = (w_left*varT(i,j,k)) + (w_right*varT(i+1,j,k))
+          if (use_covarTS) TS15(pos+1:pos+5) = (w_left*covarTS(i,j,k)) + (w_right*covarTS(i+1,j,k))
+          if (use_varS) S215(pos+1:pos+5) = (w_left*varS(i,j,k)) + (w_right*varS(i+1,j,k))
         endif
         if (use_stanley_eos) then
           call calculate_density(T5, S5, p5, T25, TS5, S25, r5, EOS, rho_ref=rho_ref)
@@ -1550,21 +1611,21 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
         iDenom = 1./( hWght*(hR + hL) + hL*hR )
         Ttl = ( (hWght*hR)*T_t(i,j+1,k) + (hWght*hL + hR*hL)*T_t(i,j,k) ) * iDenom
         Tbl = ( (hWght*hR)*T_b(i,j+1,k) + (hWght*hL + hR*hL)*T_b(i,j,k) ) * iDenom
-        Tml = ( (hWght*hR)*tv%T(i,j+1,k)+ (hWght*hL + hR*hL)*tv%T(i,j,k) ) * iDenom
+        Tml = ( (hWght*hR)*T(i,j+1,k)+ (hWght*hL + hR*hL)*T(i,j,k) ) * iDenom
         Ttr = ( (hWght*hL)*T_t(i,j,k) + (hWght*hR + hR*hL)*T_t(i,j+1,k) ) * iDenom
         Tbr = ( (hWght*hL)*T_b(i,j,k) + (hWght*hR + hR*hL)*T_b(i,j+1,k) ) * iDenom
-        Tmr = ( (hWght*hL)*tv%T(i,j,k) + (hWght*hR + hR*hL)*tv%T(i,j+1,k) ) * iDenom
+        Tmr = ( (hWght*hL)*T(i,j,k) + (hWght*hR + hR*hL)*T(i,j+1,k) ) * iDenom
         Stl = ( (hWght*hR)*S_t(i,j+1,k) + (hWght*hL + hR*hL)*S_t(i,j,k) ) * iDenom
         Sbl = ( (hWght*hR)*S_b(i,j+1,k) + (hWght*hL + hR*hL)*S_b(i,j,k) ) * iDenom
-        Sml = ( (hWght*hR)*tv%S(i,j+1,k)+ (hWght*hL + hR*hL)*tv%S(i,j,k) ) * iDenom
+        Sml = ( (hWght*hR)*S(i,j+1,k)+ (hWght*hL + hR*hL)*S(i,j,k) ) * iDenom
         Str = ( (hWght*hL)*S_t(i,j,k) + (hWght*hR + hR*hL)*S_t(i,j+1,k) ) * iDenom
         Sbr = ( (hWght*hL)*S_b(i,j,k) + (hWght*hR + hR*hL)*S_b(i,j+1,k) ) * iDenom
-        Smr = ( (hWght*hL)*tv%S(i,j,k) + (hWght*hR + hR*hL)*tv%S(i,j+1,k) ) * iDenom
+        Smr = ( (hWght*hL)*S(i,j,k) + (hWght*hR + hR*hL)*S(i,j+1,k) ) * iDenom
       else
         Ttl = T_t(i,j,k) ; Tbl = T_b(i,j,k) ; Ttr = T_t(i,j+1,k) ; Tbr = T_b(i,j+1,k)
-        Tml = tv%T(i,j,k) ; Tmr = tv%T(i,j+1,k)
+        Tml = T(i,j,k) ; Tmr = T(i,j+1,k)
         Stl = S_t(i,j,k) ; Sbl = S_b(i,j,k) ; Str = S_t(i,j+1,k) ; Sbr = S_b(i,j+1,k)
-        Sml = tv%S(i,j,k) ; Smr = tv%S(i,j+1,k)
+        Sml = S(i,j,k) ; Smr = S(i,j+1,k)
       endif
 
       do m=2,4
@@ -1603,9 +1664,9 @@ subroutine int_density_dz_generic_ppm(k, tv, T_t, T_b, S_t, S_b, e, &
         enddo
 
         if (use_stanley_eos) then
-          if (use_varT) T215(pos+1:pos+5) = (w_left*tv%varT(i,j,k)) + (w_right*tv%varT(i,j+1,k))
-          if (use_covarTS) TS15(pos+1:pos+5) = (w_left*tv%covarTS(i,j,k)) + (w_right*tv%covarTS(i,j+1,k))
-          if (use_varS) S215(pos+1:pos+5) = (w_left*tv%varS(i,j,k)) + (w_right*tv%varS(i,j+1,k))
+          if (use_varT) T215(pos+1:pos+5) = (w_left*varT(i,j,k)) + (w_right*varT(i,j+1,k))
+          if (use_covarTS) TS15(pos+1:pos+5) = (w_left*covarTS(i,j,k)) + (w_right*covarTS(i,j+1,k))
+          if (use_varS) S215(pos+1:pos+5) = (w_left*varS(i,j,k)) + (w_right*varS(i,j+1,k))
         endif
       enddo
     enddo
@@ -2663,6 +2724,33 @@ real function frac_dp_at_pos(T_t, T_b, S_t, S_b, z_t, z_b, rho_ref, G_e, pos, EO
   dz = ( z_t - z_b ) * pos
   frac_dp_at_pos = G_e * dz * rho_ave
 end function frac_dp_at_pos
+
+!> Allocates a container for, and copies in, each thermo_var_ptrs field used by the PressureForce
+!! call tree that is associated, along with the reference pressure and the equation of state.
+subroutine PressureForce_tv_build_from(this, tv)
+  class(PressureForce_tv_type), intent(inout) :: this !< Copies of the thermodynamic variables used by
+                                                      !! the PressureForce call tree
+  type(thermo_var_ptrs),        intent(in)    :: tv   !< Thermodynamic variables
+
+  if (associated(tv%T)) call this%T_a%alloc(lb=LBOUND(tv%T), ub=UBOUND(tv%T), source=tv%T)
+  if (associated(tv%S)) call this%S_a%alloc(lb=LBOUND(tv%S), ub=UBOUND(tv%S), source=tv%S)
+  if (associated(tv%varT)) call this%varT_a%alloc(lb=LBOUND(tv%varT), ub=UBOUND(tv%varT), source=tv%varT)
+  if (associated(tv%varS)) call this%varS_a%alloc(lb=LBOUND(tv%varS), ub=UBOUND(tv%varS), source=tv%varS)
+  if (associated(tv%covarTS)) &
+    call this%covarTS_a%alloc(lb=LBOUND(tv%covarTS), ub=UBOUND(tv%covarTS), source=tv%covarTS)
+  this%P_Ref = tv%P_Ref
+  this%eqn_of_state => tv%eqn_of_state
+end subroutine PressureForce_tv_build_from
+
+!> Frees every container of the thermodynamic variables used by the PressureForce call tree.
+subroutine PressureForce_tv_free(this)
+  class(PressureForce_tv_type), intent(inout) :: this !< Copies of the thermodynamic variables used by
+                                                      !! the PressureForce call tree
+
+  call this%T_a%free() ; call this%S_a%free() ; call this%varT_a%free() ; call this%varS_a%free()
+  call this%covarTS_a%free()
+  this%eqn_of_state => NULL()
+end subroutine PressureForce_tv_free
 
 end module MOM_density_integrals
 
