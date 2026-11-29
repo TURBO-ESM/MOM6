@@ -22,7 +22,7 @@ use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs, accel_diag_ptrs
 use MOM_verticalGrid, only : verticalGrid_type
 use MOM_EOS, only : calculate_density, calculate_spec_vol, EOS_domain
-use MOM_density_integrals, only : int_density_dz_TR, int_specific_vol_dp
+use MOM_density_integrals, only : int_density_dz_TR, int_specific_vol_dp_TR
 use MOM_density_integrals, only : int_density_dz_generic_plm, int_density_dz_generic_ppm
 use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_density_integrals, only : int_spec_vol_dp_generic_plm
@@ -330,7 +330,7 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
                 ! than the mixed layer have the mixed layer's properties [C ~> degC].
     S_tmp       ! Temporary array of salinities where layers that are lighter
                 ! than the mixed layer have the mixed layer's properties [S ~> ppt].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     dza, &      ! The change in geopotential anomaly between the top and bottom
                 ! of a layer [L2 T-2 ~> m2 s-2].
     intp_dza    ! The vertical integral in depth of the pressure anomaly less
@@ -353,12 +353,12 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
   real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)+1) :: &
     intx_za     ! The zonal integral of the geopotential anomaly along the
                 ! interfaces, divided by the grid spacing [L2 T-2 ~> m2 s-2].
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     intx_dza    ! The change in intx_za through a layer [L2 T-2 ~> m2 s-2].
   real, dimension(SZI_(G),SZJB_(G),SZK_(GV)+1) :: &
     inty_za     ! The meridional integral of the geopotential anomaly along the
                 ! interfaces, divided by the grid spacing [L2 T-2 ~> m2 s-2].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     inty_dza    ! The change in inty_za through a layer [L2 T-2 ~> m2 s-2].
   real, dimension(SZI_(G),SZJ_(G)) :: &
     T_top, &    ! Temperature of top layer used with correction_intxpa [C ~> degC]
@@ -411,7 +411,11 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
   real :: alpha_anom         ! The in-situ specific volume, averaged over a
                              ! layer, less alpha_ref [R-1 ~> m3 kg-1].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: p_a ! A copy of p passed to set_pbce_nonBouss
+  type(RealArray_t) :: p_a ! A copy of p passed to the density integrals and set_pbce_nonBouss
+  type(RealArray_t) :: dza_a, intp_dza_a, intx_dza_a, inty_dza_a ! The containers holding dza, intp_dza,
+                                                     ! intx_dza and inty_dza
+  type(RealArray_t) :: p_top_a, p_bot_a ! Copies of p(:,:,1) and p(:,:,nz+1) passed to the density
+                                        ! integrals
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -480,6 +484,10 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
   call T_b_a%view(T_b)
   call S_t_a%view(S_t)
   call S_b_a%view(S_b)
+  call dza_a%allocView(dza, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,GV%ke])
+  call intp_dza_a%allocView(intp_dza, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,GV%ke])
+  call intx_dza_a%allocView(intx_dza, lb=[G%IsdB,G%jsd,1], ub=[G%IedB,G%jed,GV%ke])
+  call inty_dza_a%allocView(inty_dza, lb=[G%isd,G%JsdB,1], ub=[G%ied,G%JedB,GV%ke])
   nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (eta_a%associated()) call eta_a%view(eta)
@@ -559,6 +567,11 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
     enddo ; enddo ; enddo
   endif
 
+  if (use_EOS) then
+    call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
+    call p_top_a%alloc(lb=[G%isd,G%jsd], ub=[G%ied,G%jed], source=p(:,:,1))
+    call p_bot_a%alloc(lb=[G%isd,G%jsd], ub=[G%ied,G%jed], source=p(:,:,nz+1))
+  endif
   !$OMP parallel do default(shared) private(alpha_anom,dp)
   do k=1,nz
     ! Calculate 4 integrals through the layer that are required in the
@@ -566,10 +579,10 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
     if (use_EOS) then
       if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
-          call int_spec_vol_dp_generic_plm( T_t(:,:,k), T_b(:,:,k), S_t(:,:,k), S_b(:,:,k), &
-                    p(:,:,K), p(:,:,K+1), alpha_ref, dp_neglect, p(:,:,nz+1), G%HI, &
-                    tv_a%eqn_of_state, US, dza(:,:,k), intp_dza(:,:,k), intx_dza(:,:,k), inty_dza(:,:,k), &
-                    P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp, &
+          call int_spec_vol_dp_generic_plm(k, T_t_a, T_b_a, S_t_a, S_b_a, &
+                    p_a, alpha_ref, dp_neglect, p_bot_a, G%HI, &
+                    tv_a%eqn_of_state, US, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
+                    P_surf_a=p_top_a, MassWghtInterp=CS%MassWghtInterp, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
         elseif ( CS%Recon_Scheme == 2 ) then
         !  call int_spec_vol_dp_generic_ppm ( tv%T(:,:,k), T_t(:,:,k), T_b(:,:,k), &
@@ -578,16 +591,16 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
         !            intx_dza(:,:,k), inty_dza(:,:,k), P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp)
         endif
       else
-        call int_specific_vol_dp(T_use(:,:,k), S_use(:,:,k), p(:,:,K), &
-                               p(:,:,K+1), alpha_ref, G%HI, tv_a%eqn_of_state, &
-                               US, dza(:,:,k), intp_dza(:,:,k), intx_dza(:,:,k), &
-                               inty_dza(:,:,k), bathyP=p(:,:,nz+1), P_surf=p(:,:,1), dP_tiny=dp_neglect, &
+        call int_specific_vol_dp_TR(k, tv_use%T_a, tv_use%S_a, p_a, &
+                               alpha_ref, G%HI, tv_a%eqn_of_state, &
+                               US, dza_a, intp_dza_a, intx_dza_a, &
+                               inty_dza_a, bathyP_a=p_bot_a, P_surf_a=p_top_a, dP_tiny=dp_neglect, &
                                MassWghtInterp=CS%MassWghtInterp, &
                                MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
       endif
       if (CS%do_MassWt_diag) &
-        call diagnose_mass_weight_p(p(:,:,K), p(:,:,K+1), p(:,:,nz+1), p(:,:,1), dp_neglect, CS%MassWghtInterp, &
-                                    G%HI, MassWt_u(:,:,k), MassWt_v(:,:,k), &
+        call diagnose_mass_weight_p(k, p_a, p_bot_a, p_top_a, dp_neglect, CS%MassWghtInterp, &
+                                    G%HI, MassWt_u_a, MassWt_v_a, &
                                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
     else
       alpha_anom = 1.0 / GV%Rlay(k) - alpha_ref
@@ -604,6 +617,7 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
       enddo ; enddo
     endif
   enddo
+  call p_a%free() ; call p_top_a%free() ; call p_bot_a%free()
 
   !   The bottom geopotential anomaly is calculated first so that the increments
   ! to the geopotential anomalies can be reused.  Alternately, the surface
@@ -1125,6 +1139,7 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
     enddo ; enddo ; enddo ; endif
   endif
 
+  call dza_a%free() ; call intp_dza_a%free() ; call intx_dza_a%free() ; call inty_dza_a%free()
   call tv_tmp_a%free()
 end subroutine PressureForce_FV_nonBouss
 

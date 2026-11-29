@@ -8,7 +8,7 @@ module MOM_PressureForce_Mont
 
 use iso_c_binding, only : c_bool, c_double
 use array_mod, only : RealArray_t
-use MOM_density_integrals, only : int_specific_vol_dp
+use MOM_density_integrals, only : int_specific_vol_dp_TR
 use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_diag_mediator, only : post_data, register_diag_field
 use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
@@ -180,7 +180,11 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
   real :: dp_neglect         ! A thickness that is so small it is usually lost
                              ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: p_a, alpha_star_a ! Copies of p and alpha_star passed to Set_pbce_nonBouss
+  type(RealArray_t) :: p_a, alpha_star_a ! Copies of p and alpha_star passed to Set_pbce_nonBouss; p_a is
+                                         ! also passed to int_specific_vol_dp_TR
+  type(RealArray_t) :: dz_geo_a ! A copy of dz_geo passed to int_specific_vol_dp_TR
+  type(RealArray_t) :: intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a ! Left unallocated: the
+                       ! int_specific_vol_dp_TR arrays that are not used here
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), pointer :: PFu_bc_diag ! PFu_bc_diag_a viewed as an array [L T-2 ~> m s-2]
   real, dimension(:,:,:), pointer :: PFv_bc_diag ! PFv_bc_diag_a viewed as an array [L T-2 ~> m s-2]
@@ -282,11 +286,16 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
       SSH(i,j) = min(-G%bathyT(i,j) - G%meanSL(i,j), 0.0)
     enddo ; enddo
     if (use_EOS) then
+      call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
+      call dz_geo_a%alloc(lb=LBOUND(dz_geo), ub=UBOUND(dz_geo), source=dz_geo)
       !$OMP parallel do default(shared)
       do k=1,nz
-        call int_specific_vol_dp(T(:,:,k), S(:,:,k), p(:,:,k), p(:,:,k+1), &
-                                 0.0, G%HI, tv_a%eqn_of_state, US, dz_geo(:,:,k), halo_size=1)
+        call int_specific_vol_dp_TR(k, tv_a%T_a, tv_a%S_a, p_a, &
+                                    0.0, G%HI, tv_a%eqn_of_state, US, dz_geo_a, intp_dza_a, intx_dza_a, &
+                                    inty_dza_a, halo_size=1, bathyP_a=bathyP_a, P_surf_a=P_surf_a)
       enddo
+      call dz_geo_a%copy2F(dz_geo)
+      call p_a%free() ; call dz_geo_a%free()
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do k=1,nz ; do i=Isq,Ieq+1
         SSH(i,j) = SSH(i,j) + I_gEarth * dz_geo(i,j,k)
