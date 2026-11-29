@@ -212,42 +212,7 @@ subroutine int_density_dz_TR(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US,
   logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
   real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
-
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
-  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
-  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
-  real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
-  real, dimension(:,:), contiguous, pointer :: intz_dpa ! Layer k of intz_dpa_a [R L2 Z T-2 ~> Pa m]
-  real, dimension(:,:), contiguous, pointer :: intx_dpa ! Layer k of intx_dpa_a [R L2 T-2 ~> Pa]
-  real, dimension(:,:), contiguous, pointer :: inty_dpa ! Layer k of inty_dpa_a [R L2 T-2 ~> Pa]
-  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
-  real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
-  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
-  real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m]
-  real, dimension(:,:), contiguous, pointer :: z_b ! Height at the bottom of the layer [Z ~> m]
-  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
-
-  ! Local variables
-
-  nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
-  call e_a%view(view3d)
-  z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
-  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  if (intz_dpa_a%associated()) then
-    call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (intx_dpa_a%associated()) then
-    call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (inty_dpa_a%associated()) then
-    call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (bathyT_a%associated()) call bathyT_a%view(bathyT)
-  if (SSH_a%associated()) call SSH_a%view(SSH)
-  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
 
   if (EOS_quadrature(EOS)) then
     call int_density_dz_generic_pcm(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US, dpa_a, &
@@ -255,8 +220,9 @@ subroutine int_density_dz_TR(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, US,
                                     MassWghtInterp, Z_0p_a=Z_0p_a, MassWghtInterpVanOnly=MassWghtInterpVanOnly, &
                                     h_nv=h_nv)
   else
-    call analytic_int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, dpa, &
-                                 intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, MassWghtInterp, Z_0p=Z_0p)
+    call analytic_int_density_dz(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, dpa_a, &
+                                 intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                 Z_0p_a=Z_0p_a)
   endif
 
 end subroutine int_density_dz_TR

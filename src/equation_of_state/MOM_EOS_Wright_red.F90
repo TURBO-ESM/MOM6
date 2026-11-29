@@ -6,6 +6,7 @@
 module MOM_EOS_Wright_red
 
 use MOM_EOS_base_type, only : EOS_base
+use array_mod, only : RealArray_t
 use MOM_hor_index, only : hor_index_type
 
 implicit none ; private
@@ -396,19 +397,15 @@ end subroutine EoS_fit_range_Wright_red
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
-                                 dpa, intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, &
-                                 MassWghtInterp, rho_scale, pres_scale, temp_scale, saln_scale, Z_0p)
+subroutine int_density_dz_wright_red(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, dpa_a, intz_dpa_a, intx_dpa_a, &
+                                     inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale, &
+                                     pres_scale, temp_scale, saln_scale, Z_0p_a)
+  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
   type(hor_index_type), intent(in)  :: HI       !< The horizontal index type for the arrays.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: T        !< Potential temperature relative to the surface
+  type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
                                                 !! [C ~> degC].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: S        !< Salinity [S ~> PSU].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z_t      !< Height at the top of the layer in depth units [Z ~> m].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z_b      !< Height at the top of the layer [Z ~> m].
+  type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
+  type(RealArray_t),    intent(in)  :: e_a      !< Height of interfaces [Z ~> m]
   real,                 intent(in)  :: rho_ref  !< A mean density [R ~> kg m-3], that is subtracted
                                                 !! out to reduce the magnitude of each of the integrals.
                                                 !! (The pressure is calculated as p~=-z*rho_0*G_e.)
@@ -417,25 +414,19 @@ subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
                                                 !! used in the equation of state.
   real,                 intent(in)  :: G_e      !< The Earth's gravitational acceleration
                                                 !! [L2 Z-1 T-2 ~> m s-2].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(inout) :: dpa    !< The change in the pressure anomaly across the
+  type(RealArray_t),    intent(inout) :: dpa_a  !< The change in the pressure anomaly across the
                                                 !! layer [R L2 T-2 ~> Pa].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intz_dpa !< The integral through the thickness of the layer
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The integral through the thickness of the layer
                                                 !! of the pressure anomaly relative to the anomaly
                                                 !! at the top of the layer [R Z L2 T-2 ~> Pa m].
-  real, dimension(HI%IsdB:HI%IedB,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intx_dpa !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
                                                 !! pressure anomaly at the top and bottom of the
                                                 !! layer divided by the x grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(HI%isd:HI%ied,HI%JsdB:HI%JedB), &
-              optional, intent(inout) :: inty_dpa !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                                 !! pressure anomaly at the top and bottom of the
                                                 !! layer divided by the y grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: bathyT   !< The depth of the bathymetry [Z ~> m].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: SSH      !< The sea surface height [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m].
+  type(RealArray_t),    intent(in)  :: SSH_a    !< The sea surface height [Z ~> m]
   real,       optional, intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
   integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                 !! mass weighting to interpolate T/S in integrals
@@ -447,8 +438,7 @@ subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
                             !! temperature into degC [degC C-1 ~> 1]
   real,       optional, intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
                             !! into PSU [PSU S-1 ~> 1].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: Z_0p      !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
   real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: al0_2d ! A term in the Wright EOS [m3 kg-1]
@@ -497,6 +487,38 @@ subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   real, parameter :: C1_3 = 1.0/3.0, C1_7 = 1.0/7.0    ! Rational constants [nondim]
   real, parameter :: C1_9 = 1.0/9.0, C1_90 = 1.0/90.0  ! Rational constants [nondim]
   integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, i, j, m
+  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
+  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> PSU]
+  real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: intz_dpa ! Layer k of intz_dpa_a [R Z L2 T-2 ~> Pa m]
+  real, dimension(:,:), contiguous, pointer :: intx_dpa ! Layer k of intx_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: inty_dpa ! Layer k of inty_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m].
+  real, dimension(:,:), contiguous, pointer :: z_b ! Height at the top of the layer [Z ~> m].
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
+
+  nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
+  call e_a%view(view3d)
+  z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  if (intz_dpa_a%associated()) then
+    call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (intx_dpa_a%associated()) then
+    call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (inty_dpa_a%associated()) then
+    call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+  endif
+  if (bathyT_a%associated()) call bathyT_a%view(bathyT)
+  if (SSH_a%associated()) call SSH_a%view(SSH)
+  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
 
   ! These array bounds work for the indexing convention of the input arrays, but
   ! on the computational domain defined for the output arrays.
@@ -518,7 +540,7 @@ subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   else
     rho_ref_mks = rho_ref ; I_Rho = 1.0 / rho_0
   endif
-  if (present(Z_0p)) then
+  if (Z_0p_a%associated()) then
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       z0pres(i,j) = Z_0p(i,j)
     enddo ; enddo
@@ -569,11 +591,11 @@ subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
     rho_anom = (p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks
     rem = (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2))))
     dpa(i,j) = Pa_to_RL2_T2 * ((g_Earth*rho_anom)*dz - 2.0*eps*rem)
-    if (present(intz_dpa)) &
+    if (intz_dpa_a%associated()) &
       intz_dpa(i,j) = Pa_to_RL2_T2 * (0.5*(g_Earth*rho_anom)*dz**2 - dz*((1.0+eps)*rem))
   enddo ; enddo
 
-  if (present(intx_dpa)) then ; do j=js,je ; do I=Isq,Ieq
+  if (intx_dpa_a%associated()) then ; do j=js,je ; do I=Isq,Ieq
     ! hWght is the distance measure by which the cell is violation of
     ! hydrostatic consistency. For large hWght we bias the interpolation of
     ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -617,7 +639,7 @@ subroutine int_density_dz_wright_red(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
     intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
   enddo ; enddo ; endif
 
-  if (present(inty_dpa)) then ; do J=Jsq,Jeq ; do i=is,ie
+  if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq ; do i=is,ie
     ! hWght is the distance measure by which the cell is violation of
     ! hydrostatic consistency. For large hWght we bias the interpolation of
     ! T & S along the top and bottom integrals, akin to thickness weighting.
