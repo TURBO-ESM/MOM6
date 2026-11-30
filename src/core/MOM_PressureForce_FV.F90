@@ -8,6 +8,7 @@ module MOM_PressureForce_FV
 
 use iso_c_binding, only : c_bool, c_int, c_double
 use array_mod, only : RealArray_t
+use box_mod, only : Box_t
 use MOM_debugging, only : hchksum, uvchksum
 use MOM_diag_mediator, only : post_data, register_diag_field
 use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
@@ -278,10 +279,14 @@ end subroutine record_PF_FV_opts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, tides_CSp, Time, &
-                                     ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
+subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, tides_CSp, &
+                                     Time, ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
                                      e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, &
                                      eta_a)
+  type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                                  !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -578,8 +583,8 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
     if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
       if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
         call int_spec_vol_dp_generic_plm(1, nz, T_t_a, T_b_a, S_t_a, S_b_a, &
-                  p_a, alpha_ref, dp_neglect, p_bot_a, G%HI, &
-                  tv_a%eqn_of_state, US, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
+                  p_a, alpha_ref, dp_neglect, p_bot_a, bxH0, bxQ0, &
+                  tv_a%eqn_of_state, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
                   P_surf_a=p_top_a, MassWghtInterp=CS%MassWghtInterp, &
                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
       elseif ( CS%Recon_Scheme == 2 ) then
@@ -590,15 +595,15 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
       endif
     else
       call int_specific_vol_dp_TR(1, nz, tv_use%T_a, tv_use%S_a, p_a, &
-                             alpha_ref, G%HI, tv_a%eqn_of_state, &
-                             US, dza_a, intp_dza_a, intx_dza_a, &
+                             alpha_ref, bxH0, bxQ0, tv_a%eqn_of_state, &
+                             dza_a, intp_dza_a, intx_dza_a, &
                              inty_dza_a, bathyP_a=p_bot_a, P_surf_a=p_top_a, dP_tiny=dp_neglect, &
                              MassWghtInterp=CS%MassWghtInterp, &
                              MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
     endif
     if (CS%do_MassWt_diag) &
       call diagnose_mass_weight_p(1, nz, p_a, p_bot_a, p_top_a, dp_neglect, CS%MassWghtInterp, &
-                                  G%HI, MassWt_u_a, MassWt_v_a, &
+                                  bxH0, bxQ0, MassWt_u_a, MassWt_v_a, &
                                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
   else
     !$OMP parallel do default(shared) private(alpha_anom,dp)
@@ -1151,10 +1156,14 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, ALE_CSp, ADp, p_atm_a, &
-                                  e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, &
+subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, ALE_CSp, ADp, &
+                                  p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, &
                                   MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, &
                                   T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+  type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                                  !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -1578,7 +1587,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
           call int_density_dz_generic_plm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                     rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, bathyT_a, &
-                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
+                    bxH0, bxQ0, tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
                     intx_dpa_a, inty_dpa_a, &
                     MassWghtInterp=CS%MassWghtInterp, &
                     use_inaccurate_form=CS%use_inaccurate_pgf_rho_anom, Z_0p_a=Z_0p_a, &
@@ -1587,7 +1596,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
         elseif ( CS%Recon_Scheme == 2 ) then
           call int_density_dz_generic_ppm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                     rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, bathyT_a, &
-                    G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
+                    bxH0, bxQ0, tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
                     intx_dpa_a, inty_dpa_a, &
                     MassWghtInterp=CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
@@ -1596,7 +1605,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
         !$omp target update to(dpa, intx_dpa, inty_dpa, intz_dpa)
       else
         call int_density_dz_TR(kstart, kend, tv_use%T_a, tv_use%S_a, e_a, &
-                  rho_ref, rho0_int_density, GV%g_Earth, G%HI, tv_a%eqn_of_state, US, dpa_a, &
+                  rho_ref, rho0_int_density, GV%g_Earth, bxH0, bxQ0, tv_a%eqn_of_state, dpa_a, &
                   intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, e_top_a, dz_neglect, &
                   CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
@@ -1608,7 +1617,7 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
       endif
       if (CS%do_MassWt_diag) then
         call diagnose_mass_weight_Z(kstart, kend, e_a, bathyT_a, e_top_a, dz_neglect, CS%MassWghtInterp, &
-                                    G%HI, MassWt_u_a, MassWt_v_a, &
+                                    bxH0, bxQ0, MassWt_u_a, MassWt_v_a, &
                                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=CS%h_nonvanished)
       endif
     enddo

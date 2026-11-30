@@ -8,7 +8,7 @@ module MOM_EOS_Wright
 
 use MOM_EOS_base_type, only : EOS_base
 use array_mod, only : RealArray_t
-use MOM_hor_index, only : hor_index_type
+use box_mod, only : Box_t
 
 implicit none ; private
 
@@ -424,12 +424,14 @@ end subroutine EoS_fit_range_buggy_Wright
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, dpa_a, intz_dpa_a, &
+subroutine int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, dpa_a, intz_dpa_a, &
                                  intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                  rho_scale, pres_scale, temp_scale, saln_scale, Z_0p_a)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
-  type(hor_index_type), intent(in)  :: HI       !< The horizontal index type for the arrays.
+  type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0     !< The B-grid-index box of the whole column,
+                                                !! [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
                                                 !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
@@ -469,10 +471,10 @@ subroutine int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_
   type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: al0_2d ! A term in the Wright EOS [m3 kg-1]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: p0_2d  ! A term in the Wright EOS [Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: lambda_2d ! A term in the Wright EOS [m2 s-2]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: z0pres ! The height at which the pressure is zero [Z ~> m]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: al0_2d ! A term in the Wright EOS [m3 kg-1]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: p0_2d  ! A term in the Wright EOS [Pa]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: lambda_2d ! A term in the Wright EOS [m2 s-2]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: z0pres ! The height at which the pressure is zero [Z ~> m]
   real :: al0        ! A term in the Wright EOS [m3 kg-1]
   real :: p0         ! A term in the Wright EOS [Pa]
   real :: lambda     ! A term in the Wright EOS [m2 s-2]
@@ -552,10 +554,10 @@ subroutine int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_
 
     ! These array bounds work for the indexing convention of the input arrays, but
     ! on the computational domain defined for the output arrays.
-    Isq = HI%IscB ; Ieq = HI%IecB
-    Jsq = HI%JscB ; Jeq = HI%JecB
-    is = HI%isc ; ie = HI%iec
-    js = HI%jsc ; je = HI%jec
+    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
+    Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
+    is = bxH0%idxS(1) ; ie = bxH0%idxE(1)
+    js = bxH0%idxS(2) ; je = bxH0%idxE(2)
 
     if (present(pres_scale)) then
       GxRho = pres_scale * G_e * rho_0 ; g_Earth = pres_scale * G_e
@@ -576,7 +578,7 @@ subroutine int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_
         z0pres(i,j) = Z_0p(i,j)
       enddo
     else
-      do concurrent (j=HI%jsd:HI%jed, i=HI%isd:HI%ied)
+      do concurrent (j=e_a%lb(2):e_a%ub(2), i=e_a%lb(1):e_a%ub(1))
         z0pres(i,j) = 0.0
       enddo
     endif
@@ -736,12 +738,14 @@ end subroutine int_density_dz_wright
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, bxH0, bxQ0, dza_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
                                   SV_scale, pres_scale, temp_scale, saln_scale)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
-  type(hor_index_type), intent(in)  :: HI        !< The ocean's horizontal index type.
+  type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
+                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> PSU].
@@ -781,9 +785,9 @@ subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, HI, dza_
                             !! into PSU [PSU S-1 ~> 1].
 
   ! Local variables
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: al0_2d ! A term in the Wright EOS [R-1 ~> m3 kg-1]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: p0_2d  ! A term in the Wright EOS [R L2 T-2 ~> Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: lambda_2d ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
+  real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: al0_2d ! A term in the Wright EOS [R-1 ~> m3 kg-1]
+  real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: p0_2d  ! A term in the Wright EOS [R L2 T-2 ~> Pa]
+  real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: lambda_2d ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
   real :: al0        ! A term in the Wright EOS [R-1 ~> m3 kg-1]
   real :: p0         ! A term in the Wright EOS [R L2 T-2 ~> Pa]
   real :: lambda     ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
@@ -855,9 +859,9 @@ subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, HI, dza_
       call inty_dza_a%view(view3d) ; inty_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
 
-    Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
     halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
-    ish = HI%isc-halo ; ieh = HI%iec+halo ; jsh = HI%jsc-halo ; jeh = HI%jec+halo
+    ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
     if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
     if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
 
@@ -912,7 +916,7 @@ subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, HI, dza_
         intp_dza(i,j) = 0.5*alpha_anom*dp**2 - dp*(1.0-eps)*rem
     enddo ; enddo
 
-    if (intx_dza_a%associated()) then ; do j=HI%jsc,HI%jec ; do I=Isq,Ieq
+    if (intx_dza_a%associated()) then ; do j=bxH0%idxS(2),bxH0%idxE(2) ; do I=Isq,Ieq
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -958,7 +962,7 @@ subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, HI, dza_
                              12.0*intp(3))
     enddo ; enddo ; endif
 
-    if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=HI%isc,HI%iec
+    if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=bxH0%idxS(1),bxH0%idxE(1)
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.

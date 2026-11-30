@@ -7,7 +7,7 @@ module MOM_EOS_linear
 
 use MOM_EOS_base_type, only : EOS_base
 use array_mod, only : RealArray_t
-use MOM_hor_index, only : hor_index_type
+use box_mod, only : Box_t
 
 implicit none ; private
 
@@ -275,12 +275,14 @@ end subroutine set_params_linear
 !>   This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, Rho_T0_S0, dRho_dT, &
+subroutine int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, Rho_T0_S0, dRho_dT, &
                                  dRho_dS, dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                  dz_neglect, MassWghtInterp, Z_0p_a)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
-  type(hor_index_type), intent(in)  :: HI        !< The horizontal index type for the arrays.
+  type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
+                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> ppt].
@@ -319,7 +321,7 @@ subroutine int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_
   type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: z0pres ! The height at which the pressure is zero [Z ~> m]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: z0pres ! The height at which the pressure is zero [Z ~> m]
   real :: rho_anom      ! The density anomaly from rho_ref [R ~> kg m-3].
   real :: raL, raR      ! rho_anom to the left and right [R ~> kg m-3].
   real :: dz, dzL, dzR  ! Layer thicknesses [Z ~> m].
@@ -375,10 +377,10 @@ subroutine int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_
 
     ! These array bounds work for the indexing convention of the input arrays, but
     ! on the computational domain defined for the output arrays.
-    Isq = HI%IscB ; Ieq = HI%IecB
-    Jsq = HI%JscB ; Jeq = HI%JecB
-    is = HI%isc ; ie = HI%iec
-    js = HI%jsc ; je = HI%jec
+    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
+    Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
+    is = bxH0%idxS(1) ; ie = bxH0%idxE(1)
+    js = bxH0%idxS(2) ; je = bxH0%idxE(2)
 
     GxRho = G_e * rho_0
 
@@ -506,12 +508,14 @@ end subroutine int_density_dz_linear
 !! pressure across layers of geopotential anomalies, which are required for
 !! calculating the finite-volume form pressure accelerations in a non-Boussinesq
 !! model.  Specific volume is assumed to vary linearly between adjacent points.
-subroutine int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, Rho_T0_S0, dRho_dT, dRho_dS, &
+subroutine int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, Rho_T0_S0, dRho_dT, dRho_dS, &
                                   dRho_dp, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, bathyP_a, &
                                   P_surf_a, dP_neglect, MassWghtInterp)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
-  type(hor_index_type), intent(in)  :: HI        !< The ocean's horizontal index type.
+  type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
+                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> ppt].
@@ -605,9 +609,9 @@ subroutine int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, Rh
       call inty_dza_a%view(view3d) ; inty_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
 
-    Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
     halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
-    ish = HI%isc-halo ; ieh = HI%iec+halo ; jsh = HI%jsc-halo ; jeh = HI%jec+halo
+    ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
     if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
     if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
 
@@ -642,7 +646,7 @@ subroutine int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, Rh
         intp_dza(i,j) = 0.5 * alpha_anom * dp**2 - dp * ((1.0 - eps) * rem)
     enddo ; enddo
 
-    if (intx_dza_a%associated()) then ; do j=HI%jsc,HI%jec ; do I=Isq,Ieq
+    if (intx_dza_a%associated()) then ; do j=bxH0%idxS(2),bxH0%idxE(2) ; do I=Isq,Ieq
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -697,7 +701,7 @@ subroutine int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, Rh
       endif
     enddo ; enddo ; endif
 
-    if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=HI%isc,HI%iec
+    if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=bxH0%idxS(1),bxH0%idxE(1)
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.

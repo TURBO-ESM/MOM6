@@ -8,6 +8,7 @@ module MOM_PressureForce_Mont
 
 use iso_c_binding, only : c_bool, c_double
 use array_mod, only : RealArray_t
+use box_mod, only : Box_t
 use MOM_density_integrals, only : int_specific_vol_dp_TR
 use MOM_density_integrals, only : PressureForce_tv_type
 use MOM_diag_mediator, only : post_data, register_diag_field
@@ -113,9 +114,13 @@ end subroutine record_PF_Mont_opts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, PFu_bc_diag_a, &
-                                       PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, &
-                                       eta_a)
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, &
+                                       PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, &
+                                       pbce_a, eta_a)
+  type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                                  !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure.
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure.
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
@@ -289,7 +294,7 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
       call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
       call dz_geo_a%alloc(lb=LBOUND(dz_geo), ub=UBOUND(dz_geo), source=dz_geo)
       call int_specific_vol_dp_TR(1, nz, tv_a%T_a, tv_a%S_a, p_a, &
-                                  0.0, G%HI, tv_a%eqn_of_state, US, dz_geo_a, intp_dza_a, intx_dza_a, &
+                                  0.0, bxH0, bxQ0, tv_a%eqn_of_state, dz_geo_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size=1, bathyP_a=bathyP_a, P_surf_a=P_surf_a)
       call dz_geo_a%copy2F(dz_geo)
       call p_a%free() ; call dz_geo_a%free()

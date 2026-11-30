@@ -26,6 +26,7 @@ use MOM_TFreeze,    only : calculate_TFreeze_teos10, calculate_TFreeze_TEOS_poly
 use MOM_error_handler, only : MOM_error, FATAL, WARNING, MOM_mesg
 use MOM_file_parser, only : get_param, log_version, param_file_type
 use array_mod, only : RealArray_t
+use box_mod, only : Box_t
 use MOM_hor_index,   only : hor_index_type
 use MOM_io,          only : stdout, stderr
 use MOM_string_functions, only : uppercase
@@ -1660,12 +1661,13 @@ end function EOS_domain
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the
 !! use of Boole's rule to do the horizontal integrals, and from a truncation in the
 !! series for log(1-eps/1+eps) that assumes that |eps| < 0.34.
-subroutine analytic_int_specific_vol_dp(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, EOS, dza_a, intp_dza_a, &
+subroutine analytic_int_specific_vol_dp(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS, dza_a, intp_dza_a, &
                                         intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, &
                                         MassWghtInterp)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
-  type(hor_index_type), intent(in)  :: HI  !< The horizontal index structure
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -1707,23 +1709,23 @@ subroutine analytic_int_specific_vol_dp(kstart, kend, T_a, S_a, p_a, alpha_ref, 
       dRdT_scale = EOS%kg_m3_to_R * EOS%C_to_degC
       dRdS_scale = EOS%kg_m3_to_R * EOS%S_to_ppt
       dRdp_scale = EOS%kg_m3_to_R * EOS%RL2_T2_to_Pa
-      call int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
+      call int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
                           dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, dRdp_scale*EOS%dRho_dp, &
                           dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
                           bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
     case (EOS_WRIGHT)
-      call int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+      call int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, dza_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_FULL)
-      call int_spec_vol_dp_wright_full(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
-                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright_full(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, dza_a, intp_dza_a, &
+                                  intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_REDUCED)
-      call int_spec_vol_dp_wright_red(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
-                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright_red(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, dza_a, intp_dza_a, &
+                                  intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case default
@@ -1735,12 +1737,13 @@ end subroutine analytic_int_specific_vol_dp
 !> This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, EOS, dpa_a, &
+subroutine analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, EOS, dpa_a, &
                                    intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
                                    MassWghtInterp, Z_0p_a)
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
-  type(hor_index_type), intent(in)  :: HI !< Ocean horizontal index structure
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
@@ -1790,12 +1793,13 @@ subroutine analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, 
       dRdS_scale = EOS%kg_m3_to_R * EOS%S_to_ppt
       dRdp_scale = EOS%kg_m3_to_R * EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (dRdT_scale /= 1.0) .or. (dRdS_scale /= 1.0) .or. (dRdp_scale /= 1.0)) then
-        call int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, rho_scale*EOS%Rho_T0_S0, &
-                         dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, dRdp_scale*EOS%dRho_dp, &
-                         dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+        call int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
+                         rho_scale*EOS%Rho_T0_S0, dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, &
+                         dRdp_scale*EOS%dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
+                         dz_neglect, MassWghtInterp, &
                          Z_0p_a=Z_0p_a)
       else
-        call int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                          EOS%Rho_T0_S0, EOS%dRho_dT, EOS%dRho_dS, EOS%dRho_dp, &
                          dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                          Z_0p_a=Z_0p_a)
@@ -1804,12 +1808,12 @@ subroutine analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, 
       rho_scale = EOS%kg_m3_to_R
       pres_scale = EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (pres_scale /= 1.0) .or. (EOS%C_to_degC /= 1.0) .or. (EOS%S_to_ppt /= 1.0)) then
-        call int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                                    dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                    dz_neglect, MassWghtInterp, rho_scale, pres_scale, &
                                    temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
       else
-        call int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                                    dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                    dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
       endif
@@ -1817,12 +1821,12 @@ subroutine analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, 
       rho_scale = EOS%kg_m3_to_R
       pres_scale = EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (pres_scale /= 1.0) .or. (EOS%C_to_degC /= 1.0) .or. (EOS%S_to_ppt /= 1.0)) then
-        call int_density_dz_wright_full(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_wright_full(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                                    dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                    dz_neglect, MassWghtInterp, rho_scale, pres_scale, &
                                    temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
       else
-        call int_density_dz_wright_full(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_wright_full(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                                    dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                    dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
       endif
@@ -1830,12 +1834,12 @@ subroutine analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, 
       rho_scale = EOS%kg_m3_to_R
       pres_scale = EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (pres_scale /= 1.0) .or. (EOS%C_to_degC /= 1.0) .or. (EOS%S_to_ppt /= 1.0)) then
-        call int_density_dz_wright_red(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_wright_red(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                                    dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                    dz_neglect, MassWghtInterp, rho_scale, pres_scale, &
                                    temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
       else
-        call int_density_dz_wright_red(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, &
+        call int_density_dz_wright_red(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, &
                                    dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                    dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
       endif
