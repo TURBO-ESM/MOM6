@@ -1660,43 +1660,32 @@ end function EOS_domain
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the
 !! use of Boole's rule to do the horizontal integrals, and from a truncation in the
 !! series for log(1-eps/1+eps) that assumes that |eps| < 0.34.
-subroutine analytic_int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, &
-                               dza, intp_dza, intx_dza, inty_dza, halo_size, &
-                               bathyP, P_surf, dP_tiny, MassWghtInterp)
+subroutine analytic_int_specific_vol_dp(k, T_a, S_a, p_a, alpha_ref, HI, EOS, dza_a, intp_dza_a, intx_dza_a, &
+                                        inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
+  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
   type(hor_index_type), intent(in)  :: HI  !< The horizontal index structure
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: T   !< Potential temperature referenced to the surface [C ~> degC]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: S   !< Salinity [S ~> ppt]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: p_t !< Pressure at the top of the layer [R L2 T-2 ~> Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: p_b !< Pressure at the bottom of the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
   real,                 intent(in)  :: alpha_ref !< A mean specific volume that is subtracted out
                             !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1]
                             !! The calculation is mathematically identical with different values of
                             !! alpha_ref, but this reduces the effects of roundoff.
   type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(inout) :: dza !< The change in the geopotential anomaly across
+  type(RealArray_t),    intent(inout) :: dza_a !< The change in the geopotential anomaly across
                             !! the layer [L2 T-2 ~> m2 s-2]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intp_dza !< The integral in pressure through the layer of the
+  type(RealArray_t),    intent(inout) :: intp_dza_a !< The integral in pressure through the layer of the
                             !! geopotential anomaly relative to the anomaly at the bottom of the
                             !! layer [R L4 T-4 ~> Pa m2 s-2]
-  real, dimension(HI%IsdB:HI%IedB,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intx_dza !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dza_a !< The integral in x of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the x grid spacing [L2 T-2 ~> m2 s-2]
-  real, dimension(HI%isd:HI%ied,HI%JsdB:HI%JedB), &
-              optional, intent(inout) :: inty_dza !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the y grid spacing [L2 T-2 ~> m2 s-2]
   integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: bathyP  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: P_surf !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
   real,       optional, intent(in)  :: dP_tiny !< A miniscule pressure change with
                             !! the same units as p_t [R L2 T-2 ~> Pa]
   integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
@@ -1716,23 +1705,23 @@ subroutine analytic_int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, &
       dRdT_scale = EOS%kg_m3_to_R * EOS%C_to_degC
       dRdS_scale = EOS%kg_m3_to_R * EOS%S_to_ppt
       dRdp_scale = EOS%kg_m3_to_R * EOS%RL2_T2_to_Pa
-      call int_spec_vol_dp_linear(T, S, p_t, p_b, alpha_ref, HI, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
+      call int_spec_vol_dp_linear(k, T_a, S_a, p_a, alpha_ref, HI, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
                           dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, dRdp_scale*EOS%dRho_dp, &
-                          dza, intp_dza, intx_dza, inty_dza, halo_size, &
-                          bathyP, P_surf, dP_tiny, MassWghtInterp)
+                          dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
+                          bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
     case (EOS_WRIGHT)
-      call int_spec_vol_dp_wright(T, S, p_t, p_b, alpha_ref, HI, dza, intp_dza, intx_dza, &
-                                  inty_dza, halo_size, bathyP, P_surf, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright(k, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_FULL)
-      call int_spec_vol_dp_wright_full(T, S, p_t, p_b, alpha_ref, HI, dza, intp_dza, intx_dza, &
-                                  inty_dza, halo_size, bathyP, P_surf, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright_full(k, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_REDUCED)
-      call int_spec_vol_dp_wright_red(T, S, p_t, p_b, alpha_ref, HI, dza, intp_dza, intx_dza, &
-                                  inty_dza, halo_size, bathyP, P_surf, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright_red(k, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case default

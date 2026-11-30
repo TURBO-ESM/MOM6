@@ -1979,47 +1979,15 @@ subroutine int_specific_vol_dp_TR(k, T_a, S_a, p_a, alpha_ref, HI, EOS, US, dza_
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
   real,       optional, intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
-  ! Local variables
-  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
-  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
-  real, dimension(:,:), contiguous, pointer :: dza ! Layer k of dza_a [L2 T-2 ~> m2 s-2]
-  real, dimension(:,:), contiguous, pointer :: intp_dza ! Layer k of intp_dza_a [R L4 T-4 ~> Pa m2 s-2]
-  real, dimension(:,:), contiguous, pointer :: intx_dza ! Layer k of intx_dza_a [L2 T-2 ~> m2 s-2]
-  real, dimension(:,:), contiguous, pointer :: inty_dza ! Layer k of inty_dza_a [L2 T-2 ~> m2 s-2]
-  real, dimension(:,:), contiguous, pointer :: bathyP ! bathyP_a viewed as an array [R L2 T-2 ~> Pa]
-  real, dimension(:,:), contiguous, pointer :: P_surf ! P_surf_a viewed as an array [R L2 T-2 ~> Pa]
-  real, dimension(:,:), contiguous, pointer :: p_t ! Pressure at the top of the layer [R L2 T-2 ~> Pa]
-  real, dimension(:,:), contiguous, pointer :: p_b ! Pressure at the bottom of the layer [R L2 T-2 ~> Pa]
-  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
-
-  nullify(intp_dza, intx_dza, inty_dza, bathyP, P_surf)
-  call p_a%view(view3d)
-  p_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  p_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
-  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call dza_a%view(view3d) ; dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  if (intp_dza_a%associated()) then
-    call intp_dza_a%view(view3d) ; intp_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (intx_dza_a%associated()) then
-    call intx_dza_a%view(view3d) ; intx_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (inty_dza_a%associated()) then
-    call inty_dza_a%view(view3d) ; inty_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (bathyP_a%associated()) call bathyP_a%view(bathyP)
-  if (P_surf_a%associated()) call P_surf_a%view(P_surf)
-
   if (EOS_quadrature(EOS)) then
     call int_spec_vol_dp_generic_pcm(k, T_a, S_a, p_a, alpha_ref, HI, EOS, US, &
                                      dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
                                      bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                      MassWghtInterpVanOnly, p_nv)
   else
-    call analytic_int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, &
-                                      dza, intp_dza, intx_dza, inty_dza, halo_size, &
-                                      bathyP, P_surf, dP_tiny, MassWghtInterp)
+    call analytic_int_specific_vol_dp(k, T_a, S_a, p_a, alpha_ref, HI, EOS, &
+                                      dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
+                                      bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
   endif
 
 end subroutine int_specific_vol_dp_TR
