@@ -43,7 +43,10 @@ public int_spec_vol_dp_generic_plm
 public avg_specific_vol
 public find_depth_of_pressure_in_cell
 public diagnose_mass_weight_Z, diagnose_mass_weight_p
-public PressureForce_tv_C, PressureForce_tv_to_c, record_PressureForce_tv
+public PressureForce_tv_C, record_PressureForce_tv
+#ifdef _TIM
+public PressureForce_tv_to_c
+#endif
 
 real, parameter :: wt_t(5) = [1.0, 0.75, 0.5, 0.25, 0.0] !< Top weights [nondim]
 real, parameter :: wt_b(5) = [0.0, 0.25, 0.5, 0.75, 1.0] !< Bottom weights [nondim]
