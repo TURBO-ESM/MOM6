@@ -1585,25 +1585,21 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished, &
                     niblock=CS%niblock_plm, njblock=CS%njblock_plm)
         elseif ( CS%Recon_Scheme == 2 ) then
-          do k=kstart,kend
-          call int_density_dz_generic_ppm(k, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+          call int_density_dz_generic_ppm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                     rho_ref, rho0_int_density, GV%g_Earth, dz_neglect, bathyT_a, &
                     G%HI, GV, tv_a%eqn_of_state, US, CS%use_stanley_pgf, dpa_a, intz_dpa_a, &
                     intx_dpa_a, inty_dpa_a, &
                     MassWghtInterp=CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
-          enddo
         endif
         ! defensive update - not sure if it works
         !$omp target update to(dpa, intx_dpa, inty_dpa, intz_dpa)
       else
-        do k=kstart,kend
-        call int_density_dz_TR(k, tv_use%T_a, tv_use%S_a, e_a, &
+        call int_density_dz_TR(kstart, kend, tv_use%T_a, tv_use%S_a, e_a, &
                   rho_ref, rho0_int_density, GV%g_Earth, G%HI, tv_a%eqn_of_state, US, dpa_a, &
                   intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, e_top_a, dz_neglect, &
                   CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
-        enddo
       endif
       if (GV%Z_to_H /= 1.0) then
         do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
@@ -1611,11 +1607,9 @@ subroutine PressureForce_FV_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CS
         enddo
       endif
       if (CS%do_MassWt_diag) then
-        do k=kstart,kend
-        call diagnose_mass_weight_Z(k, e_a, bathyT_a, e_top_a, dz_neglect, CS%MassWghtInterp, &
+        call diagnose_mass_weight_Z(kstart, kend, e_a, bathyT_a, e_top_a, dz_neglect, CS%MassWghtInterp, &
                                     G%HI, MassWt_u_a, MassWt_v_a, &
                                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=CS%h_nonvanished)
-        enddo
       endif
     enddo
     call e_a%free() ; call e_top_a%free() ; call bathyT_a%free() ; call Z_0p_a%free()

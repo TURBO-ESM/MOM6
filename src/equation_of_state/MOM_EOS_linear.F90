@@ -275,10 +275,11 @@ end subroutine set_params_linear
 !>   This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_linear(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, Rho_T0_S0, dRho_dT, dRho_dS, &
-                                 dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
+subroutine int_density_dz_linear(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, Rho_T0_S0, dRho_dT, &
+                                 dRho_dS, dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                  dz_neglect, MassWghtInterp, Z_0p_a)
-  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI        !< The horizontal index type for the arrays.
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
@@ -348,154 +349,157 @@ subroutine int_density_dz_linear(k, T_a, S_a, e_a, rho_ref, rho_0, G_e, HI, Rho_
   real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m].
   real, dimension(:,:), contiguous, pointer :: z_b ! Height at the top of the layer [Z ~> m].
+  integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
   nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
-  call e_a%view(view3d)
-  z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
-  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  if (intz_dpa_a%associated()) then
-    call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (intx_dpa_a%associated()) then
-    call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (inty_dpa_a%associated()) then
-    call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
   if (bathyT_a%associated()) call bathyT_a%view(bathyT)
   if (SSH_a%associated()) call SSH_a%view(SSH)
   if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
+  do k=kstart,kend
+    call e_a%view(view3d)
+    z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+    call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    if (intz_dpa_a%associated()) then
+      call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
+    if (intx_dpa_a%associated()) then
+      call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
+    if (inty_dpa_a%associated()) then
+      call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
 
-  ! These array bounds work for the indexing convention of the input arrays, but
-  ! on the computational domain defined for the output arrays.
-  Isq = HI%IscB ; Ieq = HI%IecB
-  Jsq = HI%JscB ; Jeq = HI%JecB
-  is = HI%isc ; ie = HI%iec
-  js = HI%jsc ; je = HI%jec
+    ! These array bounds work for the indexing convention of the input arrays, but
+    ! on the computational domain defined for the output arrays.
+    Isq = HI%IscB ; Ieq = HI%IecB
+    Jsq = HI%JscB ; Jeq = HI%JecB
+    is = HI%isc ; ie = HI%iec
+    js = HI%jsc ; je = HI%jec
 
-  GxRho = G_e * rho_0
+    GxRho = G_e * rho_0
 
-  if (Z_0p_a%associated()) then
+    if (Z_0p_a%associated()) then
+      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+        z0pres(i,j) = Z_0p(i,j)
+      enddo ; enddo
+    else
+      z0pres(:,:) = 0.0
+    endif
+
+    do_massWeight = .false. ; top_massWeight = .false.
+    if (present(MassWghtInterp)) then
+      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
+      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
+    endif
+
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      z0pres(i,j) = Z_0p(i,j)
+      dz = z_t(i,j) - z_b(i,j)
+      p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
+      rho_anom = (Rho_T0_S0 - rho_ref) + dRho_dT * T(i,j) + dRho_dS * S(i,j) + dRho_dp * p_ave
+      dpa(i,j) = G_e * rho_anom * dz
+      if (intz_dpa_a%associated()) &
+        intz_dpa(i,j) = 0.5 * G_e * (rho_anom - C1_6 * dRho_dp * (GxRho * dz)) * dz**2
     enddo ; enddo
-  else
-    z0pres(:,:) = 0.0
-  endif
 
-  do_massWeight = .false. ; top_massWeight = .false.
-  if (present(MassWghtInterp)) then
-    do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-    top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-  endif
+    if (intx_dpa_a%associated()) then ; do j=js,je ; do I=Isq,Ieq
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight) &
+        hWght = max(0., -bathyT(i,j)-z_t(i+1,j), -bathyT(i+1,j)-z_t(i,j))
+      if (top_massWeight) &
+        hWght = max(hWght, z_b(i+1,j)-SSH(i,j), z_b(i,j)-SSH(i+1,j))
 
-  do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-    dz = z_t(i,j) - z_b(i,j)
-    p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
-    rho_anom = (Rho_T0_S0 - rho_ref) + dRho_dT * T(i,j) + dRho_dS * S(i,j) + dRho_dp * p_ave
-    dpa(i,j) = G_e * rho_anom * dz
-    if (intz_dpa_a%associated()) &
-      intz_dpa(i,j) = 0.5 * G_e * (rho_anom - C1_6 * dRho_dp * (GxRho * dz)) * dz**2
-  enddo ; enddo
+      if (hWght <= 0.0) then
+        dzL = z_t(i,j) - z_b(i,j) ; dzR = z_t(i+1,j) - z_b(i+1,j)
 
-  if (intx_dpa_a%associated()) then ; do j=js,je ; do I=Isq,Ieq
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight) &
-      hWght = max(0., -bathyT(i,j)-z_t(i+1,j), -bathyT(i+1,j)-z_t(i,j))
-    if (top_massWeight) &
-      hWght = max(hWght, z_b(i+1,j)-SSH(i,j), z_b(i,j)-SSH(i+1,j))
+        p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
+        raL = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp*p_ave)
 
-    if (hWght <= 0.0) then
-      dzL = z_t(i,j) - z_b(i,j) ; dzR = z_t(i+1,j) - z_b(i+1,j)
+        p_ave = -GxRho * (0.5 * (z_t(i+1,j) + z_b(i+1,j)) - z0pres(i+1,j))
+        raR = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i+1,j) + dRho_dS*S(i+1,j)) + dRho_dp*p_ave)
 
-      p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
-      raL = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp*p_ave)
+        intx_dpa(i,j) = G_e*C1_6 * ((dzL*(2.0*raL + raR)) + (dzR*(2.0*raR + raL)))
+      else
+        hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
+        hR = (z_t(i+1,j) - z_b(i+1,j)) + dz_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
 
-      p_ave = -GxRho * (0.5 * (z_t(i+1,j) + z_b(i+1,j)) - z0pres(i+1,j))
-      raR = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i+1,j) + dRho_dS*S(i+1,j)) + dRho_dp*p_ave)
+        intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
+        do m=2,4
+          wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+          wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
-      intx_dpa(i,j) = G_e*C1_6 * ((dzL*(2.0*raL + raR)) + (dzR*(2.0*raR + raL)))
-    else
-      hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
-      hR = (z_t(i+1,j) - z_b(i+1,j)) + dz_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+          dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i+1,j) - z_b(i+1,j)))
+          p_ave = -GxRho * ((wt_L * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))) + &
+                            (wt_R * (0.5 * (z_t(i+1,j) + z_b(i+1,j)) - z0pres(i+1,j))))
+          rho_anom = (Rho_T0_S0 - rho_ref) + &
+                     ((dRho_dT * ((wtT_L*T(i,j)) + (wtT_R*T(i+1,j))) + &
+                       dRho_dS * ((wtT_L*S(i,j)) + (wtT_R*S(i+1,j)))) + dRho_dp * p_ave)
+          intz(m) = G_e*rho_anom*dz
+        enddo
+        ! Use Boole's rule to integrate the values.
+        intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + &
+                               12.0*intz(3))
+      endif
+    enddo ; enddo ; endif
 
-      intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
-      do m=2,4
-        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+    if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq ; do i=is,ie
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight) &
+        hWght = max(0., -bathyT(i,j)-z_t(i,j+1), -bathyT(i,j+1)-z_t(i,j))
+      if (top_massWeight) &
+        hWght = max(hWght, z_b(i,j+1)-SSH(i,j), z_b(i,j)-SSH(i,j+1))
 
-        dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i+1,j) - z_b(i+1,j)))
-        p_ave = -GxRho * ((wt_L * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))) + &
-                          (wt_R * (0.5 * (z_t(i+1,j) + z_b(i+1,j)) - z0pres(i+1,j))))
-        rho_anom = (Rho_T0_S0 - rho_ref) + &
-                   ((dRho_dT * ((wtT_L*T(i,j)) + (wtT_R*T(i+1,j))) + &
-                     dRho_dS * ((wtT_L*S(i,j)) + (wtT_R*S(i+1,j)))) + dRho_dp * p_ave)
-        intz(m) = G_e*rho_anom*dz
-      enddo
-      ! Use Boole's rule to integrate the values.
-      intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + &
-                             12.0*intz(3))
-    endif
-  enddo ; enddo ; endif
+      if (hWght <= 0.0) then
+        dzL = z_t(i,j) - z_b(i,j) ; dzR = z_t(i,j+1) - z_b(i,j+1)
 
-  if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq ; do i=is,ie
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight) &
-      hWght = max(0., -bathyT(i,j)-z_t(i,j+1), -bathyT(i,j+1)-z_t(i,j))
-    if (top_massWeight) &
-      hWght = max(hWght, z_b(i,j+1)-SSH(i,j), z_b(i,j)-SSH(i,j+1))
+        p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
+        raL = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp*p_ave)
 
-    if (hWght <= 0.0) then
-      dzL = z_t(i,j) - z_b(i,j) ; dzR = z_t(i,j+1) - z_b(i,j+1)
+        p_ave = -GxRho * (0.5 * (z_t(i,j+1) + z_b(i,j+1)) - z0pres(i,j+1))
+        raR = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i,j+1) + dRho_dS*S(i,j+1)) + dRho_dp*p_ave)
 
-      p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
-      raL = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp*p_ave)
+        inty_dpa(i,j) = G_e*C1_6 * ((dzL*(2.0*raL + raR)) + (dzR*(2.0*raR + raL)))
+      else
+        hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
+        hR = (z_t(i,j+1) - z_b(i,j+1)) + dz_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
 
-      p_ave = -GxRho * (0.5 * (z_t(i,j+1) + z_b(i,j+1)) - z0pres(i,j+1))
-      raR = (Rho_T0_S0 - rho_ref) + ((dRho_dT*T(i,j+1) + dRho_dS*S(i,j+1)) + dRho_dp*p_ave)
+        intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
+        do m=2,4
+          wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+          wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
-      inty_dpa(i,j) = G_e*C1_6 * ((dzL*(2.0*raL + raR)) + (dzR*(2.0*raR + raL)))
-    else
-      hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
-      hR = (z_t(i,j+1) - z_b(i,j+1)) + dz_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+          dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i,j+1) - z_b(i,j+1)))
+          p_ave = -GxRho * ((wt_L * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))) + &
+                            (wt_R * (0.5 * (z_t(i,j+1) + z_b(i,j+1)) - z0pres(i,j+1))))
+          rho_anom = (Rho_T0_S0 - rho_ref) + &
+                     ((dRho_dT * ((wtT_L*T(i,j)) + (wtT_R*T(i,j+1))) + &
+                       dRho_dS * ((wtT_L*S(i,j)) + (wtT_R*S(i,j+1)))) + dRho_dp * p_ave)
+          intz(m) = G_e*rho_anom*dz
+        enddo
+        ! Use Boole's rule to integrate the values.
+        inty_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + &
+                               12.0*intz(3))
+      endif
 
-      intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
-      do m=2,4
-        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
-
-        dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i,j+1) - z_b(i,j+1)))
-        p_ave = -GxRho * ((wt_L * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))) + &
-                          (wt_R * (0.5 * (z_t(i,j+1) + z_b(i,j+1)) - z0pres(i,j+1))))
-        rho_anom = (Rho_T0_S0 - rho_ref) + &
-                   ((dRho_dT * ((wtT_L*T(i,j)) + (wtT_R*T(i,j+1))) + &
-                     dRho_dS * ((wtT_L*S(i,j)) + (wtT_R*S(i,j+1)))) + dRho_dp * p_ave)
-        intz(m) = G_e*rho_anom*dz
-      enddo
-      ! Use Boole's rule to integrate the values.
-      inty_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + &
-                             12.0*intz(3))
-    endif
-
-  enddo ; enddo ; endif
+    enddo ; enddo ; endif
+  enddo
 end subroutine int_density_dz_linear
 
 !> Calculates analytical and nearly-analytical integrals in
