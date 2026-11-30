@@ -318,10 +318,16 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
   type(RealArray_t),                          intent(inout) :: &
     MassWt_v_a     !< The fractional mass weighting at a v-point [nondim].
   type(RealArray_t),                         intent(inout) :: &
-    S_t_a, S_b_a   !< Top and bottom edge values for linear reconstructions
+    S_t_a          !< Top and bottom edge values for linear reconstructions
                    !! of salinity within each layer [S ~> ppt].
   type(RealArray_t),                         intent(inout) :: &
-    T_t_a, T_b_a   !< Top and bottom edge values for linear reconstructions
+    S_b_a          !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  type(RealArray_t),                         intent(inout) :: &
+    T_t_a          !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
+  type(RealArray_t),                         intent(inout) :: &
+    T_b_a          !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
   type(RealArray_t),                          intent(inout) :: pbce_a      !< The baroclinic pressure
                                                            !! anomaly in each layer due to eta anomalies
@@ -1197,13 +1203,22 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
   type(RealArray_t),                          intent(inout) :: &
     p_stanley_a    !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
   type(RealArray_t),                          intent(inout) :: &
-    rho_pgf_a, rho_stanley_pgf_a !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+    rho_pgf_a                    !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+                             !! in Stanley parameterization.
+  type(RealArray_t),                          intent(inout) :: &
+    rho_stanley_pgf_a            !< Density [R ~> kg m-3] from EOS with and without SGS T variance
                              !! in Stanley parameterization.
   type(RealArray_t),                         intent(inout) :: &
-    S_t_a, S_b_a   !< Top and bottom edge values for linear reconstructions
+    S_t_a          !< Top and bottom edge values for linear reconstructions
                    !! of salinity within each layer [S ~> ppt].
   type(RealArray_t),                         intent(inout) :: &
-    T_t_a, T_b_a   !< Top and bottom edge values for linear reconstructions
+    S_b_a          !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  type(RealArray_t),                         intent(inout) :: &
+    T_t_a          !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
+  type(RealArray_t),                         intent(inout) :: &
+    T_b_a          !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
   type(RealArray_t),                          intent(inout) :: pbce_a      !< The baroclinic pressure
                                                          !! anomaly in each layer due to eta anomalies
@@ -2385,10 +2400,16 @@ subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq
   real, dimension(SZI_(G),SZJ_(G)),          intent(inout) :: &
     e_sal_and_tide !< The summation of self-attraction and loading and tidal forcing [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
-    S_t, S_b       !< Top and bottom edge values for linear reconstructions
+    S_t            !< Top and bottom edge values for linear reconstructions
                    !! of salinity within each layer [S ~> ppt].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
-    T_t, T_b       !< Top and bottom edge values for linear reconstructions
+    S_b            !< Top and bottom edge values for linear reconstructions
+                   !! of salinity within each layer [S ~> ppt].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_t            !< Top and bottom edge values for linear reconstructions
+                   !! of temperature within each layer [C ~> degC].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), intent(inout) :: &
+    T_b            !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
   ! Local variables
   real, dimension(SZI_(G),SZJ_(G))  :: &
@@ -2504,7 +2525,10 @@ subroutine PressureForce_FV_post(G, GV, CS, ADp, e_sal, e_tidal_eq, e_tidal_sal,
   real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(in) :: &
     p_stanley      !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
   real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(in) :: &
-    rho_pgf, rho_stanley_pgf !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+    rho_pgf                  !< Density [R ~> kg m-3] from EOS with and without SGS T variance
+                             !! in Stanley parameterization.
+  real, dimension(SZI_(G),SZJ_(G),SZK_(G)),   intent(in) :: &
+    rho_stanley_pgf          !< Density [R ~> kg m-3] from EOS with and without SGS T variance
                              !! in Stanley parameterization.
 
   if (CS%PF_FV_opts_CS%use_stanley_pgf) then

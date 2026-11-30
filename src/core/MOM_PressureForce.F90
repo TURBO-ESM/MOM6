@@ -203,11 +203,17 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
   type(RealArray_t),       intent(inout) :: MassWt_u_a !< The fractional mass weighting at a u-point [nondim].
   type(RealArray_t),       intent(inout) :: MassWt_v_a !< The fractional mass weighting at a v-point [nondim].
   type(RealArray_t),       intent(inout) :: p_stanley_a !< Pressure [R L2 T-2 ~> Pa] estimated with Rho_0
-  type(RealArray_t),       intent(inout) :: rho_pgf_a, rho_stanley_pgf_a !< Density [R ~> kg m-3] from EOS with
+  type(RealArray_t),       intent(inout) :: rho_pgf_a                    !< Density [R ~> kg m-3] from EOS with
                                                !! and without SGS T variance in Stanley parameterization.
-  type(RealArray_t),       intent(inout) :: S_t_a, S_b_a !< Top and bottom edge values for linear reconstructions
+  type(RealArray_t),       intent(inout) :: rho_stanley_pgf_a            !< Density [R ~> kg m-3] from EOS with
+                                               !! and without SGS T variance in Stanley parameterization.
+  type(RealArray_t),       intent(inout) :: S_t_a        !< Top and bottom edge values for linear reconstructions
                                                !! of salinity within each layer [S ~> ppt].
-  type(RealArray_t),       intent(inout) :: T_t_a, T_b_a !< Top and bottom edge values for linear reconstructions
+  type(RealArray_t),       intent(inout) :: S_b_a        !< Top and bottom edge values for linear reconstructions
+                                               !! of salinity within each layer [S ~> ppt].
+  type(RealArray_t),       intent(inout) :: T_t_a        !< Top and bottom edge values for linear reconstructions
+                                               !! of temperature within each layer [C ~> degC].
+  type(RealArray_t),       intent(inout) :: T_b_a        !< Top and bottom edge values for linear reconstructions
                                                !! of temperature within each layer [C ~> degC].
   type(RealArray_t),       intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each layer
                                                !! due to eta anomalies [L2 T-2 H-1 ~> m s-2 or m4 s-2 kg-1].
