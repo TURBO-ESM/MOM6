@@ -2073,6 +2073,8 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
 
   call set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US, CS)
+  if (associated(forces%frac_shelf_u)) &
+    call set_viscous_ML_shelf(u, v, h, tv, forces, visc, G, GV, US, CS)
 
   if (CS%debug) then
     if (allocated(visc%nkml_visc_u) .and. allocated(visc%nkml_visc_v)) &
@@ -2114,13 +2116,10 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
   real, dimension(SZIB_(G)) :: &
     htot, &     !   The total thickness of the layers that are within the
                 ! surface mixed layer [H ~> m or kg m-2].
-    dztot, &    !   The distance from the surface to the bottom of the layers that are
-                ! within the surface mixed layer [Z ~> m]
     Thtot, &    !   The integrated temperature of layers that are within the
                 ! surface mixed layer [H C ~> m degC or kg degC m-2].
     Shtot, &    !   The integrated salt of layers that are within the
                 ! surface mixed layer [H S ~> m ppt or kg ppt m-2].
-    SpV_htot, & !   Running sum of thickness times specific volume [H R-1 ~> m4 kg-1 or m]
     Rhtot, &    !   The integrated density of layers that are within the surface mixed layer
                 ! [H R ~> kg m-2 or kg2 m-5].  Rhtot is only used if no
                 ! equation of state is used.
@@ -2137,23 +2136,9 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
                 ! (roughly the base of the mixed layer) with temperature [R-1 C-1 ~> m3 kg-1 degC-1].
     dSpV_dS, &  !   Partial derivative of the specific volume at the base of layer nkml
                 ! (roughly the base of the mixed layer) with salinity [R-1 S-1 ~> m3 kg-1 ppt-1].
-    ustar, &    !   The surface friction velocity under ice shelves [H T-1 ~> m s-1 or kg m-2 s-1].
     press, &    ! The pressure at which dR_dT and dR_dS are evaluated [R L2 T-2 ~> Pa].
     T_EOS, &    ! The potential temperature at which dR_dT and dR_dS are evaluated [C ~> degC]
     S_EOS       ! The salinity at which dR_dT and dR_dS are evaluated [S ~> ppt].
-  real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
-  real, dimension(SZIB_(G),SZJ_(G)) :: &
-    mask_u      ! A mask that disables any contributions from u points that
-                ! are land or past open boundary conditions [nondim], 0 or 1.
-  real, dimension(SZI_(G),SZJB_(G)) :: &
-    mask_v      ! A mask that disables any contributions from v points that
-                ! are land or past open boundary conditions [nondim], 0 or 1.
-  real :: h_at_vel(SZIB_(G),SZK_(GV))! Layer thickness at velocity points,
-                ! using an upwind-biased second order accurate estimate based
-                ! on the previous velocity direction [H ~> m or kg m-2].
-  real :: dz_at_vel(SZIB_(G),SZK_(GV)) ! Vertical extent of a layer at velocity points,
-                ! using an upwind-biased second order accurate estimate based
-                ! on the previous velocity direction [Z ~> m].
   integer :: k_massive(SZIB_(G)) ! The k-index of the deepest layer yet found
                 ! that has more than h_tiny thickness and will be in the
                 ! viscous mixed layer.
@@ -2161,21 +2146,11 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
                 ! integrated through the mixed layer and the velocity of the
                 ! interior layer layer times the depth of the mixed layer
                 ! [H2 L2 T-2 ~> m4 s-2 or kg2 m-2 s-2].
-  real :: htot_vel  ! Sum of the layer thicknesses up to some point [H ~> m or kg m-2].
-  real :: hwtot     ! Sum of the thicknesses used to calculate
-                    ! the near-bottom velocity magnitude [H ~> m or kg m-2].
-  real :: hutot     ! Running sum of thicknesses times the velocity
-                    ! magnitudes [H L T-1 ~> m2 s-1 or kg m-1 s-1].
-  real :: hweight   ! The thickness of a layer that is within Hbbl
-                    ! of the bottom [H ~> m or kg m-2].
-  real :: tbl_thick ! The thickness of the top boundary layer [Z ~> m].
 
   real :: hlay      ! The layer thickness at velocity points [H ~> m or kg m-2].
   real :: I_2hlay   ! 1 / 2*hlay [H-1 ~> m-1 or m2 kg-1].
   real :: T_lay     ! The layer temperature at velocity points [C ~> degC].
   real :: S_lay     ! The layer salinity at velocity points [S ~> ppt].
-  real :: Rlay      ! The layer potential density at velocity points [R ~> kg m-3].
-  real :: Rlb       ! The potential density of the layer below [R ~> kg m-3].
   real :: v_at_u    ! The meridional velocity at a zonal velocity point [L T-1 ~> m s-1].
   real :: u_at_v    ! The zonal velocity at a meridional velocity point [L T-1 ~> m s-1].
   real :: gHprime   ! The mixed-layer internal gravity wave speed squared, based
@@ -2187,116 +2162,31 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
                     ! thickness to layer mass [T H Z-1 R-1 ~> s m3 kg-1 or s].
   real :: g_H_Rho0  !   The gravitational acceleration times the conversion from H to m divided
                     ! by the mean density [L2 T-2 H-1 R-1 ~> m4 s-2 kg-1 or m7 s-2 kg-2].
-  real :: ustarsq     ! 400 times the square of ustar, times
-                      ! Rho0 divided by G_Earth and the conversion
-                      ! from m to thickness units [H R ~> kg m-2 or kg2 m-5].
-  real :: cdrag_sqrt  ! Square root of the drag coefficient [nondim].
-  real :: cdrag_sqrt_H  ! Square root of the drag coefficient, times a unit conversion
-                      ! factor from lateral lengths to layer thicknesses [H L-1 ~> nondim or kg m-3].
-  real :: cdrag_sqrt_H_RL ! Square root of the drag coefficient, times a unit conversion factor from
-                      ! density times lateral lengths to layer thicknesses [H L-1 R-1 ~> m3 kg-1 or nondim]
-  real :: oldfn       ! The integrated energy required to
-                      ! entrain up to the bottom of the layer,
-                      ! divided by G_Earth [H R ~> kg m-2 or kg2 m-5].
-  real :: Dfn         ! The increment in oldfn for entraining
-                      ! the layer [H R ~> kg m-2 or kg2 m-5].
-  real :: frac_used   ! The fraction of the present layer that contributes to Dh and Ddz [nondim]
-  real :: Dh          ! The increment in layer thickness from the present layer [H ~> m or kg m-2].
-  real :: Ddz         ! The increment in height change from the present layer [Z ~> m].
-  real :: u2_bg(SZIB_(G)) ! The square of an assumed background velocity, for
-                          ! calculating the mean magnitude near the top for use in
-                          ! the quadratic surface drag [L2 T-2 ~> m2 s-2].
   real :: h_tiny    ! A very small thickness [H ~> m or kg m-2]. Layers that are less than
                     ! h_tiny can not be the deepest in the viscous mixed layer.
   real :: absf      ! The absolute value of f averaged to velocity points [T-1 ~> s-1].
   real :: U_star    ! The friction velocity at velocity points [H T-1 ~> m s-1 or kg m-2 s-1].
   real :: h_neglect ! A thickness that is so small it is usually lost
                     ! in roundoff and can be neglected [H ~> m or kg m-2].
-  real :: dz_neglect ! A vertical distance that is so small it is usually lost
-                     ! in roundoff and can be neglected [Z ~> m].
-  real :: Rho0x400_G ! 400*Rho0/G_Earth, times unit conversion factors
-                     ! [R T2 H-1 ~> kg s2 m-4 or s2 m-1].
-                     ! The 400 is a constant proposed by Killworth and Edwards, 1999.
-  real :: ustar1    ! ustar [H T-1 ~> m s-1 or kg m-2 s-1]
-  real :: h2f2      ! (h*2*f)^2 [H2 T-2 ~> m2 s-2 or kg2 m-4 s-2]
-  logical :: use_EOS, do_any, do_any_shelf, do_i(SZIB_(G))
+  logical :: use_EOS, do_any, do_i(SZIB_(G))
   logical :: nonBous_ML  ! If true, use the non-Boussinesq form of some energy and
                          ! stratification calculations.
-  integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb, nkml, n
-  type(ocean_OBC_type), pointer :: OBC => NULL()
+  integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb, nkml
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
   nkmb = GV%nk_rho_varies ; nkml = GV%nkml
 
-  Rho0x400_G = 400.0*(GV%H_to_RZ / GV%g_Earth_Z_T2)
-  cdrag_sqrt = sqrt(CS%cdrag)
-  cdrag_sqrt_H = cdrag_sqrt * US%L_to_m * GV%m_to_H
-  cdrag_sqrt_H_RL = cdrag_sqrt * US%L_to_Z * GV%RZ_to_H
-
-  OBC => CS%OBC
   use_EOS = associated(tv%eqn_of_state)
   nonBous_ML = allocated(tv%SpV_avg)
   dt_Rho0 = dt / GV%H_to_RZ
   h_neglect = GV%H_subroundoff
   h_tiny = 2.0*GV%Angstrom_H + h_neglect
-  dz_neglect = GV%dZ_subroundoff
   g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
 
-  if (associated(forces%frac_shelf_u)) then
-    ! This configuration has ice shelves, and the appropriate variables need to be
-    ! allocated.  If the arrays have already been allocated, these calls do nothing.
-    if (.not.allocated(visc%taux_shelf)) &
-      allocate(visc%taux_shelf(G%IsdB:G%IedB, G%jsd:G%jed), source=0.0)
-    if (.not.allocated(visc%tauy_shelf)) &
-      allocate(visc%tauy_shelf(G%isd:G%ied, G%JsdB:G%JedB), source=0.0)
-    if (.not.allocated(visc%tbl_thick_shelf_u)) &
-      allocate(visc%tbl_thick_shelf_u(G%IsdB:G%IedB, G%jsd:G%jed), source=0.0)
-    if (.not.allocated(visc%tbl_thick_shelf_v)) &
-      allocate(visc%tbl_thick_shelf_v(G%isd:G%ied, G%JsdB:G%JedB), source=0.0)
-    if (.not.allocated(visc%kv_tbl_shelf_u)) &
-      allocate(visc%kv_tbl_shelf_u(G%IsdB:G%IedB, G%jsd:G%jed), source=0.0)
-    if (.not.allocated(visc%kv_tbl_shelf_v)) &
-      allocate(visc%kv_tbl_shelf_v(G%isd:G%ied, G%JsdB:G%JedB), source=0.0)
-
-    !  With a linear drag law under shelves, the friction velocity is already known.
-!    if (CS%linear_drag) ustar(:) = cdrag_sqrt_H*CS%drag_bg_vel
-
-    ! Find the vertical distances across layers.
-    call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1)
-  endif
-
-  !$OMP parallel do default(shared)
-  do J=js-1,je ; do i=is-1,ie+1
-    mask_v(i,J) = G%mask2dCv(i,J)
-  enddo ; enddo
-  !$OMP parallel do default(shared)
-  do j=js-1,je+1 ; do I=is-1,ie
-    mask_u(I,j) = G%mask2dCu(I,j)
-  enddo ; enddo
-
-  if (associated(OBC)) then ; do n=1,OBC%number_of_segments
-    ! Project bottom depths across cell-corner points in the OBCs.
-    if (.not. OBC%segment(n)%on_pe) cycle
-    ! Use a one-sided projection of bottom depths at OBC points.
-    I = OBC%segment(n)%HI%IsdB ; J = OBC%segment(n)%HI%JsdB
-    if (OBC%segment(n)%is_N_or_S .and. (J >= js-1) .and. (J <= je)) then
-      do I = max(is-1,OBC%segment(n)%HI%IsdB), min(ie,OBC%segment(n)%HI%IedB)
-        if (OBC%segment(n)%direction == OBC_DIRECTION_N) mask_u(I,j+1) = 0.0
-        if (OBC%segment(n)%direction == OBC_DIRECTION_S) mask_u(I,j) = 0.0
-      enddo
-    elseif (OBC%segment(n)%is_E_or_W .and. (I >= is-1) .and. (I <= ie)) then
-      do J = max(js-1,OBC%segment(n)%HI%JsdB), min(je,OBC%segment(n)%HI%JedB)
-        if (OBC%segment(n)%direction == OBC_DIRECTION_E) mask_v(i+1,J) = 0.0
-        if (OBC%segment(n)%direction == OBC_DIRECTION_W) mask_v(i,J) = 0.0
-      enddo
-    endif
-  enddo ; endif
-
-  !$OMP parallel do default(private) shared(u,v,h,dz,tv,forces,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
-  !$OMP                                     nonBous_ML,h_neglect,dz_neglect,h_tiny,g_H_Rho0, &
-  !$OMP                                     js,je,OBC,Isq,Ieq,nz,nkml,U_star_2d,mask_v, &
-  !$OMP                                     cdrag_sqrt,cdrag_sqrt_H,cdrag_sqrt_H_RL,Rho0x400_G)
+  !$OMP parallel do default(private) shared(u,v,h,tv,forces,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
+  !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d)
   do j=js,je  ! u-point loop
     if (CS%dynamic_viscous_ML) then
       do_any = .false.
@@ -2405,6 +2295,297 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
       endif ; enddo ; endif
     endif ! dynamic_viscous_ML
 
+  enddo ! j-loop at u-points
+
+  !$OMP parallel do default(private) shared(u,v,h,tv,forces,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
+  !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d)
+  do J=Jsq,Jeq  ! v-point loop
+    if (CS%dynamic_viscous_ML) then
+      do_any = .false.
+      do i=is,ie
+        htot(i) = 0.0
+        if (G%mask2dCv(i,J) < 0.5) then
+          do_i(i) = .false. ; visc%nkml_visc_v(i,J) = nkml
+        else
+          do_i(i) = .true. ; do_any = .true.
+          k_massive(i) = nkml
+          Thtot(i) = 0.0 ; Shtot(i) = 0.0 ; Rhtot(i) = 0.0
+          vhtot(i) = dt_Rho0 * forces%tauy(i,J)
+          uhtot(i) = 0.25 * dt_Rho0 * ((forces%taux(I,j) + forces%taux(I-1,j+1)) + &
+                                       (forces%taux(I-1,j) + forces%taux(I,j+1)))
+
+          if (CS%omega_frac >= 1.0) then ; absf = 2.0*CS%omega ; else
+            absf = 0.5*(abs(G%CoriolisBu(I-1,J)) + abs(G%CoriolisBu(I,J)))
+            if (CS%omega_frac > 0.0) &
+              absf = sqrt(CS%omega_frac*4.0*CS%omega**2 + (1.0-CS%omega_frac)*absf**2)
+          endif
+
+          U_star = max(CS%ustar_min, 0.5*(U_star_2d(i,j) + U_star_2d(i,j+1)))
+          Idecay_len_TKE(i) = (absf / U_star) * CS%TKE_decay
+
+        endif
+      enddo
+
+      if (do_any) then ; do k=1,nz
+        if (k > nkml) then
+          do_any = .false.
+          if (use_EOS .and. (k==nkml+1)) then
+            ! Find dRho/dT and dRho_dS.
+            do i=is,ie
+              press(i) = (GV%H_to_RZ * GV%g_Earth) * htot(i)
+              if (associated(tv%p_surf)) press(i) = press(i) + 0.5*(tv%p_surf(i,j)+tv%p_surf(i,j+1))
+              k2 = max(1,nkml)
+              I_2hlay = 1.0 / (h(i,j,k2) + h(i,j+1,k2) + h_neglect)
+              T_EOS(i) = ((h(i,j,k2)*tv%T(i,j,k2)) + (h(i,j+1,k2)*tv%T(i,j+1,k2))) * I_2hlay
+              S_EOS(i) = ((h(i,j,k2)*tv%S(i,j,k2)) + (h(i,j+1,k2)*tv%S(i,j+1,k2))) * I_2hlay
+            enddo
+            call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, &
+                                          tv%eqn_of_state, (/is-G%IsdB+1,ie-G%IsdB+1/) )
+            if (nonBous_ML) then
+              call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv%eqn_of_state, &
+                                                 (/is-G%IsdB+1,ie-G%IsdB+1/) )
+            endif
+          endif
+
+          do i=is,ie ; if (do_i(i)) then
+
+            hlay = 0.5*(h(i,j,k) + h(i,j+1,k))
+            if (hlay > h_tiny) then ! Only consider non-vanished layers.
+              I_2hlay = 1.0 / (h(i,j,k) + h(i,j+1,k))
+              u_at_v = 0.5 * ((h(i,j,k)   * (u(I-1,j,k)   + u(I,j,k))) + &
+                              (h(i,j+1,k) * (u(I-1,j+1,k) + u(I,j+1,k)))) * I_2hlay
+              Uh2 = (vhtot(i) - htot(i)*v(i,J,k))**2 + (uhtot(i) - htot(i)*u_at_v)**2
+
+              if (use_EOS) then
+                T_lay = ((h(i,j,k)*tv%T(i,j,k)) + (h(i,j+1,k)*tv%T(i,j+1,k))) * I_2hlay
+                S_lay = ((h(i,j,k)*tv%S(i,j,k)) + (h(i,j+1,k)*tv%S(i,j+1,k))) * I_2hlay
+                if (nonBous_ML) then
+                  gHprime = (GV%g_Earth * GV%H_to_RZ) * (dSpV_dT(i) * (Thtot(i) - T_lay*htot(i)) + &
+                                                         dSpV_dS(i) * (Shtot(i) - S_lay*htot(i)))
+                else
+                  gHprime = g_H_Rho0 * (dR_dT(i) * (T_lay*htot(i) - Thtot(i)) + &
+                                        dR_dS(i) * (S_lay*htot(i) - Shtot(i)))
+                endif
+              else
+                gHprime = g_H_Rho0 * (GV%Rlay(k)*htot(i) - Rhtot(i))
+              endif
+
+              if (gHprime > 0.0) then
+                RiBulk = CS%bulk_Ri_ML * exp(-htot(i) * Idecay_len_TKE(i))
+                if (RiBulk * Uh2 <= htot(i)**2 * gHprime) then
+                  visc%nkml_visc_v(i,J) = real(k_massive(i))
+                  do_i(i) = .false.
+                elseif (RiBulk * Uh2 <= (htot(i) + hlay)**2 * gHprime) then
+                  visc%nkml_visc_v(i,J) = real(k-1) + &
+                    ( sqrt(RiBulk * Uh2 / gHprime) - htot(i) ) / hlay
+                  do_i(i) = .false.
+                endif
+              endif
+              k_massive(i) = k
+            endif ! hlay > h_tiny
+
+            if (do_i(i)) do_any = .true.
+          endif ; enddo
+
+          if (.not.do_any) exit ! All columns are done.
+        endif
+
+        do i=is,ie ; if (do_i(i)) then
+          htot(i) = htot(i) + 0.5 * (h(i,J,k) + h(i,j+1,k))
+          vhtot(i) = vhtot(i) + 0.5 * (h(i,j,k) + h(i,j+1,k)) * v(i,J,k)
+          uhtot(i) = uhtot(i) + 0.25 * ((h(i,j,k) * (u(I-1,j,k) + u(I,j,k))) + &
+                                        (h(i,j+1,k) * (u(I-1,j+1,k) + u(I,j+1,k))))
+          if (use_EOS) then
+            Thtot(i) = Thtot(i) + 0.5 * ((h(i,j,k)*tv%T(i,j,k)) + (h(i,j+1,k)*tv%T(i,j+1,k)))
+            Shtot(i) = Shtot(i) + 0.5 * ((h(i,j,k)*tv%S(i,j,k)) + (h(i,j+1,k)*tv%S(i,j+1,k)))
+          else
+            Rhtot(i) = Rhtot(i) + 0.5 * (h(i,j,k) + h(i,j+1,k)) * GV%Rlay(k)
+          endif
+        endif ; enddo
+      enddo ; endif
+
+      if (do_any) then ; do i=is,ie ; if (do_i(i)) then
+        visc%nkml_visc_v(i,J) = k_massive(i)
+      endif ; enddo ; endif
+
+    endif ! dynamic_viscous_ML
+
+  enddo ! J-loop at v-points
+
+end subroutine set_viscous_ML_TR
+
+!> The ice-shelf part of set_viscous_ML: calculates the thickness of the top boundary layer and
+!! the viscosity within it under ice shelves.  It stays in Fortran (an ice shelf is a deferred
+!! feature for the C++ bridge of set_viscous_ML_TR).
+subroutine set_viscous_ML_shelf(u, v, h, tv, forces, visc, G, GV, US, CS)
+  type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
+  type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
+  type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), &
+                           intent(in)    :: u    !< The zonal velocity [L T-1 ~> m s-1].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), &
+                           intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                           intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
+  type(thermo_var_ptrs),   intent(in)    :: tv   !< A structure containing pointers to any available
+                                                 !! thermodynamic fields. Absent fields have
+                                                 !! NULL pointers.
+  type(mech_forcing),      intent(in)    :: forces !< A structure with the driving mechanical forces
+  type(vertvisc_type),     intent(inout) :: visc !< A structure containing vertical viscosities and
+                                                 !! related fields.
+  type(set_visc_CS),       intent(inout) :: CS   !< The control structure returned by a previous
+                                                 !! call to set_visc_init.
+
+  ! Local variables
+  real, dimension(SZIB_(G)) :: &
+    htot, &     !   The total thickness of the layers that are within the
+                ! surface mixed layer [H ~> m or kg m-2].
+    dztot, &    !   The distance from the surface to the bottom of the layers that are
+                ! within the surface mixed layer [Z ~> m]
+    Thtot, &    !   The integrated temperature of layers that are within the
+                ! surface mixed layer [H C ~> m degC or kg degC m-2].
+    Shtot, &    !   The integrated salt of layers that are within the
+                ! surface mixed layer [H S ~> m ppt or kg ppt m-2].
+    SpV_htot, & !   Running sum of thickness times specific volume [H R-1 ~> m4 kg-1 or m]
+    Rhtot, &    !   The integrated density of layers that are within the surface mixed layer
+                ! [H R ~> kg m-2 or kg2 m-5].  Rhtot is only used if no
+                ! equation of state is used.
+    dR_dT, &    !   Partial derivative of the density at the base of layer nkml
+                ! (roughly the base of the mixed layer) with temperature [R C-1 ~> kg m-3 degC-1].
+    dR_dS, &    !   Partial derivative of the density at the base of layer nkml
+                ! (roughly the base of the mixed layer) with salinity [R S-1 ~> kg m-3 ppt-1].
+    ustar, &    !   The surface friction velocity under ice shelves [H T-1 ~> m s-1 or kg m-2 s-1].
+    T_EOS, &    ! The potential temperature at which dR_dT and dR_dS are evaluated [C ~> degC]
+    S_EOS       ! The salinity at which dR_dT and dR_dS are evaluated [S ~> ppt].
+  real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
+  real, dimension(SZIB_(G),SZJ_(G)) :: &
+    mask_u      ! A mask that disables any contributions from u points that
+                ! are land or past open boundary conditions [nondim], 0 or 1.
+  real, dimension(SZI_(G),SZJB_(G)) :: &
+    mask_v      ! A mask that disables any contributions from v points that
+                ! are land or past open boundary conditions [nondim], 0 or 1.
+  real :: h_at_vel(SZIB_(G),SZK_(GV))! Layer thickness at velocity points,
+                ! using an upwind-biased second order accurate estimate based
+                ! on the previous velocity direction [H ~> m or kg m-2].
+  real :: dz_at_vel(SZIB_(G),SZK_(GV)) ! Vertical extent of a layer at velocity points,
+                ! using an upwind-biased second order accurate estimate based
+                ! on the previous velocity direction [Z ~> m].
+  real :: htot_vel  ! Sum of the layer thicknesses up to some point [H ~> m or kg m-2].
+  real :: hwtot     ! Sum of the thicknesses used to calculate
+                    ! the near-bottom velocity magnitude [H ~> m or kg m-2].
+  real :: hutot     ! Running sum of thicknesses times the velocity
+                    ! magnitudes [H L T-1 ~> m2 s-1 or kg m-1 s-1].
+  real :: hweight   ! The thickness of a layer that is within Hbbl
+                    ! of the bottom [H ~> m or kg m-2].
+  real :: tbl_thick ! The thickness of the top boundary layer [Z ~> m].
+
+  real :: T_lay     ! The layer temperature at velocity points [C ~> degC].
+  real :: S_lay     ! The layer salinity at velocity points [S ~> ppt].
+  real :: Rlay      ! The layer potential density at velocity points [R ~> kg m-3].
+  real :: Rlb       ! The potential density of the layer below [R ~> kg m-3].
+  real :: v_at_u    ! The meridional velocity at a zonal velocity point [L T-1 ~> m s-1].
+  real :: u_at_v    ! The zonal velocity at a meridional velocity point [L T-1 ~> m s-1].
+  real :: ustarsq     ! 400 times the square of ustar, times
+                      ! Rho0 divided by G_Earth and the conversion
+                      ! from m to thickness units [H R ~> kg m-2 or kg2 m-5].
+  real :: cdrag_sqrt  ! Square root of the drag coefficient [nondim].
+  real :: cdrag_sqrt_H  ! Square root of the drag coefficient, times a unit conversion
+                      ! factor from lateral lengths to layer thicknesses [H L-1 ~> nondim or kg m-3].
+  real :: cdrag_sqrt_H_RL ! Square root of the drag coefficient, times a unit conversion factor from
+                      ! density times lateral lengths to layer thicknesses [H L-1 R-1 ~> m3 kg-1 or nondim]
+  real :: oldfn       ! The integrated energy required to
+                      ! entrain up to the bottom of the layer,
+                      ! divided by G_Earth [H R ~> kg m-2 or kg2 m-5].
+  real :: Dfn         ! The increment in oldfn for entraining
+                      ! the layer [H R ~> kg m-2 or kg2 m-5].
+  real :: frac_used   ! The fraction of the present layer that contributes to Dh and Ddz [nondim]
+  real :: Dh          ! The increment in layer thickness from the present layer [H ~> m or kg m-2].
+  real :: Ddz         ! The increment in height change from the present layer [Z ~> m].
+  real :: u2_bg(SZIB_(G)) ! The square of an assumed background velocity, for
+                          ! calculating the mean magnitude near the top for use in
+                          ! the quadratic surface drag [L2 T-2 ~> m2 s-2].
+  real :: h_neglect ! A thickness that is so small it is usually lost
+                    ! in roundoff and can be neglected [H ~> m or kg m-2].
+  real :: dz_neglect ! A vertical distance that is so small it is usually lost
+                     ! in roundoff and can be neglected [Z ~> m].
+  real :: Rho0x400_G ! 400*Rho0/G_Earth, times unit conversion factors
+                     ! [R T2 H-1 ~> kg s2 m-4 or s2 m-1].
+                     ! The 400 is a constant proposed by Killworth and Edwards, 1999.
+  real :: ustar1    ! ustar [H T-1 ~> m s-1 or kg m-2 s-1]
+  real :: h2f2      ! (h*2*f)^2 [H2 T-2 ~> m2 s-2 or kg2 m-4 s-2]
+  logical :: use_EOS, do_any_shelf, do_i(SZIB_(G))
+  integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, n
+  type(ocean_OBC_type), pointer :: OBC => NULL()
+
+  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
+  Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
+
+  Rho0x400_G = 400.0*(GV%H_to_RZ / GV%g_Earth_Z_T2)
+  cdrag_sqrt = sqrt(CS%cdrag)
+  cdrag_sqrt_H = cdrag_sqrt * US%L_to_m * GV%m_to_H
+  cdrag_sqrt_H_RL = cdrag_sqrt * US%L_to_Z * GV%RZ_to_H
+
+  OBC => CS%OBC
+  use_EOS = associated(tv%eqn_of_state)
+  h_neglect = GV%H_subroundoff
+  dz_neglect = GV%dZ_subroundoff
+
+  if (associated(forces%frac_shelf_u)) then
+    ! This configuration has ice shelves, and the appropriate variables need to be
+    ! allocated.  If the arrays have already been allocated, these calls do nothing.
+    if (.not.allocated(visc%taux_shelf)) &
+      allocate(visc%taux_shelf(G%IsdB:G%IedB, G%jsd:G%jed), source=0.0)
+    if (.not.allocated(visc%tauy_shelf)) &
+      allocate(visc%tauy_shelf(G%isd:G%ied, G%JsdB:G%JedB), source=0.0)
+    if (.not.allocated(visc%tbl_thick_shelf_u)) &
+      allocate(visc%tbl_thick_shelf_u(G%IsdB:G%IedB, G%jsd:G%jed), source=0.0)
+    if (.not.allocated(visc%tbl_thick_shelf_v)) &
+      allocate(visc%tbl_thick_shelf_v(G%isd:G%ied, G%JsdB:G%JedB), source=0.0)
+    if (.not.allocated(visc%kv_tbl_shelf_u)) &
+      allocate(visc%kv_tbl_shelf_u(G%IsdB:G%IedB, G%jsd:G%jed), source=0.0)
+    if (.not.allocated(visc%kv_tbl_shelf_v)) &
+      allocate(visc%kv_tbl_shelf_v(G%isd:G%ied, G%JsdB:G%JedB), source=0.0)
+
+    !  With a linear drag law under shelves, the friction velocity is already known.
+!    if (CS%linear_drag) ustar(:) = cdrag_sqrt_H*CS%drag_bg_vel
+
+    ! Find the vertical distances across layers.
+    call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1)
+  endif
+
+  !$OMP parallel do default(shared)
+  do J=js-1,je ; do i=is-1,ie+1
+    mask_v(i,J) = G%mask2dCv(i,J)
+  enddo ; enddo
+  !$OMP parallel do default(shared)
+  do j=js-1,je+1 ; do I=is-1,ie
+    mask_u(I,j) = G%mask2dCu(I,j)
+  enddo ; enddo
+
+  if (associated(OBC)) then ; do n=1,OBC%number_of_segments
+    ! Project bottom depths across cell-corner points in the OBCs.
+    if (.not. OBC%segment(n)%on_pe) cycle
+    ! Use a one-sided projection of bottom depths at OBC points.
+    I = OBC%segment(n)%HI%IsdB ; J = OBC%segment(n)%HI%JsdB
+    if (OBC%segment(n)%is_N_or_S .and. (J >= js-1) .and. (J <= je)) then
+      do I = max(is-1,OBC%segment(n)%HI%IsdB), min(ie,OBC%segment(n)%HI%IedB)
+        if (OBC%segment(n)%direction == OBC_DIRECTION_N) mask_u(I,j+1) = 0.0
+        if (OBC%segment(n)%direction == OBC_DIRECTION_S) mask_u(I,j) = 0.0
+      enddo
+    elseif (OBC%segment(n)%is_E_or_W .and. (I >= is-1) .and. (I <= ie)) then
+      do J = max(js-1,OBC%segment(n)%HI%JsdB), min(je,OBC%segment(n)%HI%JedB)
+        if (OBC%segment(n)%direction == OBC_DIRECTION_E) mask_v(i+1,J) = 0.0
+        if (OBC%segment(n)%direction == OBC_DIRECTION_W) mask_v(i,J) = 0.0
+      enddo
+    endif
+  enddo ; endif
+
+  !$OMP parallel do default(private) shared(u,v,h,dz,tv,forces,visc,G,GV,US,CS,use_EOS, &
+  !$OMP                                     h_neglect,dz_neglect, &
+  !$OMP                                     js,je,OBC,Isq,Ieq,nz,mask_v, &
+  !$OMP                                     cdrag_sqrt,cdrag_sqrt_H,cdrag_sqrt_H_RL,Rho0x400_G)
+  do j=js,je  ! u-point loop
     do_any_shelf = .false.
     if (associated(forces%frac_shelf_u)) then
       do I=Isq,Ieq
@@ -2570,121 +2751,11 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
 
   enddo ! j-loop at u-points
 
-  !$OMP parallel do default(private) shared(u,v,h,dz,tv,forces,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
-  !$OMP                                     nonBous_ML,h_neglect,dz_neglect,h_tiny,g_H_Rho0, &
-  !$OMP                                     is,ie,OBC,Jsq,Jeq,nz,nkml,U_star_2d,mask_u, &
+  !$OMP parallel do default(private) shared(u,v,h,dz,tv,forces,visc,G,GV,US,CS,use_EOS, &
+  !$OMP                                     h_neglect,dz_neglect, &
+  !$OMP                                     is,ie,OBC,Jsq,Jeq,nz,mask_u, &
   !$OMP                                     cdrag_sqrt,cdrag_sqrt_H,cdrag_sqrt_H_RL,Rho0x400_G)
   do J=Jsq,Jeq  ! v-point loop
-    if (CS%dynamic_viscous_ML) then
-      do_any = .false.
-      do i=is,ie
-        htot(i) = 0.0
-        if (G%mask2dCv(i,J) < 0.5) then
-          do_i(i) = .false. ; visc%nkml_visc_v(i,J) = nkml
-        else
-          do_i(i) = .true. ; do_any = .true.
-          k_massive(i) = nkml
-          Thtot(i) = 0.0 ; Shtot(i) = 0.0 ; Rhtot(i) = 0.0
-          vhtot(i) = dt_Rho0 * forces%tauy(i,J)
-          uhtot(i) = 0.25 * dt_Rho0 * ((forces%taux(I,j) + forces%taux(I-1,j+1)) + &
-                                       (forces%taux(I-1,j) + forces%taux(I,j+1)))
-
-          if (CS%omega_frac >= 1.0) then ; absf = 2.0*CS%omega ; else
-            absf = 0.5*(abs(G%CoriolisBu(I-1,J)) + abs(G%CoriolisBu(I,J)))
-            if (CS%omega_frac > 0.0) &
-              absf = sqrt(CS%omega_frac*4.0*CS%omega**2 + (1.0-CS%omega_frac)*absf**2)
-          endif
-
-          U_star = max(CS%ustar_min, 0.5*(U_star_2d(i,j) + U_star_2d(i,j+1)))
-          Idecay_len_TKE(i) = (absf / U_star) * CS%TKE_decay
-
-        endif
-      enddo
-
-      if (do_any) then ; do k=1,nz
-        if (k > nkml) then
-          do_any = .false.
-          if (use_EOS .and. (k==nkml+1)) then
-            ! Find dRho/dT and dRho_dS.
-            do i=is,ie
-              press(i) = (GV%H_to_RZ * GV%g_Earth) * htot(i)
-              if (associated(tv%p_surf)) press(i) = press(i) + 0.5*(tv%p_surf(i,j)+tv%p_surf(i,j+1))
-              k2 = max(1,nkml)
-              I_2hlay = 1.0 / (h(i,j,k2) + h(i,j+1,k2) + h_neglect)
-              T_EOS(i) = ((h(i,j,k2)*tv%T(i,j,k2)) + (h(i,j+1,k2)*tv%T(i,j+1,k2))) * I_2hlay
-              S_EOS(i) = ((h(i,j,k2)*tv%S(i,j,k2)) + (h(i,j+1,k2)*tv%S(i,j+1,k2))) * I_2hlay
-            enddo
-            call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, &
-                                          tv%eqn_of_state, (/is-G%IsdB+1,ie-G%IsdB+1/) )
-            if (nonBous_ML) then
-              call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv%eqn_of_state, &
-                                                 (/is-G%IsdB+1,ie-G%IsdB+1/) )
-            endif
-          endif
-
-          do i=is,ie ; if (do_i(i)) then
-
-            hlay = 0.5*(h(i,j,k) + h(i,j+1,k))
-            if (hlay > h_tiny) then ! Only consider non-vanished layers.
-              I_2hlay = 1.0 / (h(i,j,k) + h(i,j+1,k))
-              u_at_v = 0.5 * ((h(i,j,k)   * (u(I-1,j,k)   + u(I,j,k))) + &
-                              (h(i,j+1,k) * (u(I-1,j+1,k) + u(I,j+1,k)))) * I_2hlay
-              Uh2 = (vhtot(i) - htot(i)*v(i,J,k))**2 + (uhtot(i) - htot(i)*u_at_v)**2
-
-              if (use_EOS) then
-                T_lay = ((h(i,j,k)*tv%T(i,j,k)) + (h(i,j+1,k)*tv%T(i,j+1,k))) * I_2hlay
-                S_lay = ((h(i,j,k)*tv%S(i,j,k)) + (h(i,j+1,k)*tv%S(i,j+1,k))) * I_2hlay
-                if (nonBous_ML) then
-                  gHprime = (GV%g_Earth * GV%H_to_RZ) * (dSpV_dT(i) * (Thtot(i) - T_lay*htot(i)) + &
-                                                         dSpV_dS(i) * (Shtot(i) - S_lay*htot(i)))
-                else
-                  gHprime = g_H_Rho0 * (dR_dT(i) * (T_lay*htot(i) - Thtot(i)) + &
-                                        dR_dS(i) * (S_lay*htot(i) - Shtot(i)))
-                endif
-              else
-                gHprime = g_H_Rho0 * (GV%Rlay(k)*htot(i) - Rhtot(i))
-              endif
-
-              if (gHprime > 0.0) then
-                RiBulk = CS%bulk_Ri_ML * exp(-htot(i) * Idecay_len_TKE(i))
-                if (RiBulk * Uh2 <= htot(i)**2 * gHprime) then
-                  visc%nkml_visc_v(i,J) = real(k_massive(i))
-                  do_i(i) = .false.
-                elseif (RiBulk * Uh2 <= (htot(i) + hlay)**2 * gHprime) then
-                  visc%nkml_visc_v(i,J) = real(k-1) + &
-                    ( sqrt(RiBulk * Uh2 / gHprime) - htot(i) ) / hlay
-                  do_i(i) = .false.
-                endif
-              endif
-              k_massive(i) = k
-            endif ! hlay > h_tiny
-
-            if (do_i(i)) do_any = .true.
-          endif ; enddo
-
-          if (.not.do_any) exit ! All columns are done.
-        endif
-
-        do i=is,ie ; if (do_i(i)) then
-          htot(i) = htot(i) + 0.5 * (h(i,J,k) + h(i,j+1,k))
-          vhtot(i) = vhtot(i) + 0.5 * (h(i,j,k) + h(i,j+1,k)) * v(i,J,k)
-          uhtot(i) = uhtot(i) + 0.25 * ((h(i,j,k) * (u(I-1,j,k) + u(I,j,k))) + &
-                                        (h(i,j+1,k) * (u(I-1,j+1,k) + u(I,j+1,k))))
-          if (use_EOS) then
-            Thtot(i) = Thtot(i) + 0.5 * ((h(i,j,k)*tv%T(i,j,k)) + (h(i,j+1,k)*tv%T(i,j+1,k)))
-            Shtot(i) = Shtot(i) + 0.5 * ((h(i,j,k)*tv%S(i,j,k)) + (h(i,j+1,k)*tv%S(i,j+1,k)))
-          else
-            Rhtot(i) = Rhtot(i) + 0.5 * (h(i,j,k) + h(i,j+1,k)) * GV%Rlay(k)
-          endif
-        endif ; enddo
-      enddo ; endif
-
-      if (do_any) then ; do i=is,ie ; if (do_i(i)) then
-        visc%nkml_visc_v(i,J) = k_massive(i)
-      endif ; enddo ; endif
-
-    endif ! dynamic_viscous_ML
-
     do_any_shelf = .false.
     if (associated(forces%frac_shelf_v)) then
       do i=is,ie
@@ -2851,7 +2922,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
 
   enddo ! J-loop at v-points
 
-end subroutine set_viscous_ML_TR
+end subroutine set_viscous_ML_shelf
+
 
 !> Register any fields associated with the vertvisc_type.
 subroutine set_visc_register_restarts(HI, G, GV, US, param_file, visc, restart_CS, use_ice_shelf)
