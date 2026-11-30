@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 #include "do_concurrent_compat.h"
 
@@ -151,6 +152,31 @@ contains
 
 !> Calculates the thickness of the bottom boundary layer and the viscosity within that layer.
 subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
+  type(ocean_grid_type),    intent(inout) :: G    !< The ocean's grid structure.
+  type(verticalGrid_type),  intent(in)    :: GV   !< The ocean's vertical grid structure.
+  type(unit_scale_type),    intent(in)    :: US   !< A dimensional unit scaling type
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), &
+                            intent(in)    :: u    !< The zonal velocity [L T-1 ~> m s-1].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), &
+                            intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                            intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
+  type(thermo_var_ptrs),    intent(in)    :: tv   !< A structure containing pointers to any
+                                                  !! available thermodynamic fields. Absent fields
+                                                  !! have NULL pointers.
+  type(vertvisc_type),      intent(inout) :: visc !< A structure containing vertical viscosities and
+                                                  !! related fields.
+  type(set_visc_CS),        intent(inout) :: CS   !< The control structure returned by a previous
+                                                  !! call to set_visc_init.
+  type(porous_barrier_type),intent(in)    :: pbv  !< porous barrier fractional cell metrics
+
+  call set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
+
+end subroutine set_viscous_BBL
+
+!> The implementation of set_viscous_BBL (the root of its call tree): calculates the thickness of
+!! the bottom boundary layer and the viscosity within that layer.
+subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
   type(ocean_grid_type),    intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type),  intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),    intent(in)    :: US   !< A dimensional unit scaling type
@@ -1234,7 +1260,7 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
                     G%HI, haloshift=0, unscale=US%Z_to_m, scalar_pair=.true.)
     endif
   endif
-end subroutine set_viscous_BBL
+end subroutine set_viscous_BBL_TR
 
 !> Determine the normalized open length of each interface, given the edge depths and normalized
 !! volumes below each interface.
@@ -2064,6 +2090,32 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   type(set_visc_CS),       intent(inout) :: CS   !< The control structure returned by a previous
                                                  !! call to set_visc_init.
 
+  call set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
+
+end subroutine set_viscous_ML
+
+!> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
+!! the surface boundary layer for applying an elevated viscosity.
+subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
+  type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
+  type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
+  type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
+  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), &
+                           intent(in)    :: u    !< The zonal velocity [L T-1 ~> m s-1].
+  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), &
+                           intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                           intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
+  type(thermo_var_ptrs),   intent(in)    :: tv   !< A structure containing pointers to any available
+                                                 !! thermodynamic fields. Absent fields have
+                                                 !! NULL pointers.
+  type(mech_forcing),      intent(in)    :: forces !< A structure with the driving mechanical forces
+  type(vertvisc_type),     intent(inout) :: visc !< A structure containing vertical viscosities and
+                                                 !! related fields.
+  real,                    intent(in)    :: dt   !< Time increment [T ~> s].
+  type(set_visc_CS),       intent(inout) :: CS   !< The control structure returned by a previous
+                                                 !! call to set_visc_init.
+
   ! Local variables
   real, dimension(SZIB_(G)) :: &
     htot, &     !   The total thickness of the layers that are within the
@@ -2836,7 +2888,7 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   if (CS%id_nkml_visc_u > 0) call post_data(CS%id_nkml_visc_u, visc%nkml_visc_u, CS%diag)
   if (CS%id_nkml_visc_v > 0) call post_data(CS%id_nkml_visc_v, visc%nkml_visc_v, CS%diag)
 
-end subroutine set_viscous_ML
+end subroutine set_viscous_ML_TR
 
 !> Register any fields associated with the vertvisc_type.
 subroutine set_visc_register_restarts(HI, G, GV, US, param_file, visc, restart_CS, use_ice_shelf)
