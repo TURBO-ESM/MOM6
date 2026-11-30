@@ -400,17 +400,11 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
   BBL_thick_max = G%Rad_Earth_L * US%L_to_Z
   K2 = max(nkmb+1, 2)
 
-  !$omp target enter data map(alloc: dz)
-
   ! Find the vertical distances across layers.
   call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1, do_offload=.true.)
 
 !  With a linear drag law, the friction velocity is already known.
 !  if (CS%linear_drag) ustar(:) = cdrag_sqrt_H*CS%drag_bg_vel
-
-  !$omp target enter data map(to: tv, tv%T, tv%S, tv%p_surf, CS) map(alloc: Rml, p_ref, ustar, &
-  !$omp   umag_avg, u2_bg, mask_u, mask_v, h_bbl_drag, dz_bbl_drag, do_i, dR_dS, dR_dT, D_u, D_v, &
-  !$omp   press, S_EOS, T_EOS, Rml_vel)
 
   if ((nkml>0) .and. .not.use_BBL_EOS) then
     EOSdom(1,1) = Isq - (G%isd-1) ;  EOSdom(1,2) = G%iec+1 - (G%isd-1)
@@ -433,7 +427,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
   enddo
 
   if (associated(OBC) .and. CS%Channel_drag) then
-    !$omp target update from(mask_u, mask_v, D_u, D_v)
     ! Use a one-sided projection of bottom depths at OBC points.
     if (OBC%v_N_OBCs_on_PE) then
       Js_OBC = max(js-1, OBC%Js_v_N_obc) ; Je_OBC = min(je, OBC%Je_v_N_obc)
@@ -444,24 +437,20 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
       enddo ; enddo
     endif
     if (OBC%v_S_OBCs_on_PE) then
-      !$omp target update from(D_v)
       Js_OBC = max(js-1, OBC%Js_v_S_obc) ; Je_OBC = min(je, OBC%Je_v_S_obc)
       is_OBC = max(is-1, OBC%is_v_S_obc) ; ie_OBC = min(ie+1, OBC%ie_v_S_obc)
       !$OMP parallel do default(shared)
       do J=Js_OBC,Je_OBC ; do i=is_OBC,ie_OBC
         if (OBC%segnum_v(i,J) < 0) D_v(i,J) = G%bathyT(i,j+1) !  OBC_DIRECTION_S
       enddo ; enddo
-      !$omp target update to(D_v)
     endif
     if (OBC%u_E_OBCs_on_PE) then
-      !$omp target update from(D_u)
       js_OBC = max(js-1, OBC%js_u_E_obc) ; je_OBC = min(je+1, OBC%je_u_E_obc)
       Is_OBC = max(is-1, OBC%Is_u_E_obc) ; Ie_OBC = min(ie, OBC%Ie_u_E_obc)
       !$OMP parallel do default(shared)
       do j=js_OBC,je_OBC ; do I=Is_OBC,Ie_OBC
         if (OBC%segnum_u(I,j) > 0) D_u(I,j) = G%bathyT(i,j) !  OBC_DIRECTION_E
       enddo ; enddo
-      !$omp target update to(D_u)
     endif
     if (OBC%u_W_OBCs_on_PE) then
       js_OBC = max(js-1, OBC%js_u_W_obc) ; je_OBC = min(je+1, OBC%je_u_W_obc)
@@ -496,7 +485,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
         enddo
       endif
     enddo
-    !$omp target update to(mask_u, mask_v, D_u, D_v)
   endif
 
   if (.not.use_BBL_EOS) then
@@ -516,9 +504,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
       visc%Ray_v(i,j,k) = 0.0
     enddo
   endif
-
-  !$omp target enter data map(alloc: S_vel, T_vel, SpV_vel, h_vel, h_at_vel, dz_vel, &
-  !$omp   dz_at_vel)
 
   do m=1,2
     if (m==1) then
@@ -826,16 +811,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
     ! rotation (h_f) and stratification (h_N):
     !    ( h / h_f )^2 + ( h / h_N ) = 1
     ! When stratification dominates h_N<<h_f, and vice versa.
-    !$omp target teams loop collapse(2) thread_limit(128) private( &
-    !$omp   k, ustarsq, htot, dztot, Thtot, Shtot, oldfn, Dfn, Dh, Ddz, &
-    !$omp   frac_used, Rhtot, C2f, ustH, bbl_thick, Vol_bbl_chan, vol_below, &
-    !$omp   D_vel, D_vel_p, D_vel_m, Dp, tmp, Dm, crv, slope, &
-    !$omp   max_dL_trig_itt, max_norm_err_trig, max_norm_err_iter, &
-    !$omp   norm_err_trig, norm_err_iter, dL_trig_itt, vol_err_trig, L_trig, &
-    !$omp   L, vol_err_iter, BBL_visc_frac, BBL_frac, cdrag_conv, h_vel_pos, &
-    !$omp   Cell_width, gam, Rayleigh, v_at_u, u_at_v, kv_bbl, h_sum, &
-    !$omp   I_hwtot, h_bbl_fr, root, cdrag &
-    !$omp ) firstprivate(cdrag_L_to_H, cdrag_RL_to_H)
     do j=jstart,jeq ; do i=is,ie ; if (do_i(i,j)) then
       ! The 400.0 in this expression is the square of a Ci introduced in KW99, eq. 2.22.
       ustarsq = Rho0x400_G * ustar(i,j)**2 ! Note not in units of u*^2 but [H R ~> kg m-2 or kg2 m-5]
@@ -1221,10 +1196,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
     endif ; enddo ; enddo ! end of i & j loops
   enddo ! end of m loop
 
-  !$omp target exit data map(release: dz, tv, tv%T, tv%S, S_vel, T_vel, SpV_vel, h_vel, h_at_vel, &
-  !$omp   dz_vel, dz_at_vel, Rml, Rml_vel, p_ref, ustar, umag_avg, u2_bg, mask_u, mask_v, &
-  !$omp   h_bbl_drag, dz_bbl_drag, do_i, dR_dS, dR_dT, D_u, D_v, press, S_EOS, T_EOS, tv%p_surf, CS)
-
 ! Offer diagnostics for averaging
   if (CS%id_bbl_thick_u > 0) &
     call post_data(CS%id_bbl_thick_u, visc%bbl_thick_u, CS%diag)
@@ -1245,17 +1216,14 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
 
   if (CS%debug) then
     if (allocated(visc%Ray_u) .and. allocated(visc%Ray_v)) then
-      !$omp target update from(visc%Ray_u, visc%Ray_v)
       call uvchksum("Ray [uv]", visc%Ray_u, visc%Ray_v, G%HI, haloshift=0, &
                     unscale=GV%H_to_m*US%s_to_T, scalar_pair=.true.)
     endif
     if (allocated(visc%kv_bbl_u) .and. allocated(visc%kv_bbl_v)) then
-      !$omp target update from(visc%Kv_bbl_u, visc%Kv_bbl_v)
       call uvchksum("kv_bbl_[uv]", visc%kv_bbl_u, visc%kv_bbl_v, G%HI, &
                     haloshift=0, unscale=GV%HZ_T_to_m2_s, scalar_pair=.true.)
     endif
     if (allocated(visc%bbl_thick_u) .and. allocated(visc%bbl_thick_v)) then
-      !$omp target update from(visc%bbl_thick_u, visc%bbl_thick_v)
       call uvchksum("bbl_thick_[uv]", visc%bbl_thick_u, visc%bbl_thick_v, &
                     G%HI, haloshift=0, unscale=US%Z_to_m, scalar_pair=.true.)
     endif
@@ -1274,14 +1242,12 @@ pure subroutine find_L_open_uniform_slope(vol_below, Dp, Dm, L, GV)
                                                    !! of a velocity cell [Z ~> m]
   real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
-  !$omp declare target
 
   ! Local variables
   real :: slope     ! The absolute value of the bottom depth slope across a cell times the cell width [Z ~> m].
   real :: I_slope   ! The inverse of the normalized slope [Z-1 ~> m-1]
   real :: Vol_open  ! The cell volume above which it is open [Z ~> m].
   integer :: K, nz
-  !$omp declare target
 
   nz = GV%ke
 
@@ -1317,7 +1283,6 @@ pure subroutine find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, G
                                                    !! of a velocity cell [Z ~> m]
   real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
-  !$omp declare target
 
   ! Local variables
   real :: crv              ! crv is the curvature of the bottom depth across a
@@ -1339,7 +1304,6 @@ pure subroutine find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, G
   real, parameter :: C1_3 = 1.0/3.0, C1_12 = 1.0/12.0 ! Rational constants [nondim]
   real, parameter :: C2pi_3 = 8.0*atan(1.0)/3.0  ! An irrational constant, 2/3 pi. [nondim]
   integer :: K, nz
-  !$omp declare target
 
   nz = GV%ke
 
@@ -1412,7 +1376,6 @@ pure subroutine find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, GV)
                                                    !! of a velocity cell [Z ~> m]
   real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
-  !$omp declare target
 
   ! Local variables
   real :: crv              ! crv is the curvature of the bottom depth across a
@@ -1461,7 +1424,6 @@ pure subroutine find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, GV)
   real, parameter :: C1_3 = 1.0 / 3.0, C1_12 = 1.0 / 12.0 ! Rational constants [nondim]
   integer :: K, nz, itt
   integer, parameter :: max_itt = 10
-  !$omp declare target
 
   nz = GV%ke
 
@@ -1741,7 +1703,6 @@ pure subroutine test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err, GV)
                                                    !! the depth of each interface [nondim]
   real, dimension(SZK_(GV)+1), intent(out) :: vol_err !< The difference between vol_below and the
                                                    !! value obtained from using L in the cubic equation [Z ~> m]
-  !$omp declare target
 
   ! Local variables
   real :: crv              ! crv is the curvature of the bottom depth across a
@@ -1765,7 +1726,6 @@ pure subroutine test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err, GV)
 
   real, parameter :: C1_3 = 1.0 / 3.0, C1_12 = 1.0 / 12.0 ! Rational constants [nondim]
   integer :: K, nz
-  !$omp declare target
 
   nz = GV%ke
 
@@ -1825,7 +1785,6 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
   type(unit_scale_type),       intent(in)  :: US   !< A dimensional unit scaling type
   type(set_visc_CS),           intent(in)  :: CS   !< The control structure returned by a previous
                                                    !! call to set_visc_init.
-  !$omp declare target
 
   ! Local variables
   real :: crv              ! crv is the curvature of the bottom depth across a
@@ -1859,7 +1818,6 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
   logical :: use_L0, do_one_L_iter  ! Control flags for L(:) Newton iteration
   integer :: K, nz, itt
   integer, parameter:: maxitt = 20
-  !$omp declare target
 
   nz = GV%ke
 
@@ -1989,7 +1947,6 @@ pure function set_v_at_u(v, h, G, GV, i, j, k, mask2dCv, OBC)
   type(ocean_OBC_type),    pointer    :: OBC  !< A pointer to an open boundary condition structure
   real                                :: set_v_at_u !< The return value of v at u points points in the
                                               !! same units as u, i.e. [L T-1 ~> m s-1] or other units.
-  !$omp declare target
 
   ! This subroutine finds a thickness-weighted value of v at the u-points.
   real :: hwt(0:1,-1:0)    ! Masked weights used to average u onto v [H ~> m or kg m-2].
@@ -2035,7 +1992,6 @@ pure function set_u_at_v(u, h, G, GV, i, j, k, mask2dCu, OBC)
   type(ocean_OBC_type),    pointer    :: OBC  !< A pointer to an open boundary condition structure
   real                                :: set_u_at_v !< The return value of u at v points in the
                                               !! same units as u, i.e. [L T-1 ~> m s-1] or other units.
-  !$omp declare target
 
   ! This subroutine finds a thickness-weighted value of u at the v-points.
   real :: hwt(-1:0,0:1)    ! Masked weights used to average u onto v [H ~> m or kg m-2].
@@ -2247,7 +2203,6 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
 
   ! NOTE: Requried since this is called by the GPU-enabled dycore, but it could
   !   also be implicitly fixing other functions.
-  !$omp target update from(u, v)
 
   Rho0x400_G = 400.0*(GV%H_to_RZ / GV%g_Earth_Z_T2)
   cdrag_sqrt = sqrt(CS%cdrag)
@@ -2878,8 +2833,6 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
 
   enddo ! J-loop at v-points
 
-  !$omp target update to(visc%nkml_visc_u, visc%nkml_visc_v) if (CS%dynamic_viscous_ML)
-
   if (CS%debug) then
     if (allocated(visc%nkml_visc_u) .and. allocated(visc%nkml_visc_v)) &
       call uvchksum("nkml_visc_[uv]", visc%nkml_visc_u, visc%nkml_visc_v, &
@@ -2951,7 +2904,6 @@ subroutine set_visc_register_restarts(HI, G, GV, US, param_file, visc, restart_C
   if (useKPP .or. useEPBL .or. use_CVMix_shear .or. use_CVMix_conv .or. &
       (use_kappa_shear .and. .not.KS_at_vertex )) then
     call safe_alloc_ptr(visc%Kv_shear, isd, ied, jsd, jed, nz+1)
-    !$omp target enter data map(alloc: visc%Kv_shear)
 
     call register_restart_field(visc%Kv_shear, "Kv_shear", .false., restart_CS, &
                   "Shear-driven turbulent viscosity at interfaces", &
@@ -3374,14 +3326,8 @@ subroutine set_visc_init(Time, G, GV, US, param_file, diag, visc, CS, restart_CS
   CS%Hbbl = CS%dz_bbl * (US%Z_to_m * GV%m_to_H)  ! Rescaled for use in expressions in thickness units.
 
   ! Update scalar data to device
-  !$omp target update to(visc)
-  !$omp target update to(CS)
 
   ! Now update arrays that were defined in set_visc_register_restarts()
-  !$omp target enter data map(to: visc%Kv_shear) &
-  !$omp   if (associated(visc%Kv_shear))
-  !$omp target enter data map(to: visc%Kv_shear_Bu) &
-  !$omp   if (associated(visc%Kv_shear_Bu))
 
   if (CS%RiNo_mix .and. kappa_shear_at_vertex(param_file)) then
     ! This is necessary for reproducibility across restarts in non-symmetric mode.
@@ -3391,10 +3337,8 @@ subroutine set_visc_init(Time, G, GV, US, param_file, diag, visc, CS, restart_CS
   if (CS%bottomdraglaw) then
     allocate(visc%bbl_thick_u(IsdB:IedB,jsd:jed), source=0.0)
     allocate(visc%bbl_thick_v(isd:ied,JsdB:JedB), source=0.0)
-    !$omp target enter data map(to: visc%bbl_thick_u, visc%bbl_thick_v)
     allocate(visc%kv_bbl_u(IsdB:IedB,jsd:jed), source=0.0)
     allocate(visc%kv_bbl_v(isd:ied,JsdB:JedB), source=0.0)
-    !$omp target enter data map(to: visc%kv_bbl_u, visc%kv_bbl_v)
     allocate(visc%ustar_bbl(isd:ied,jsd:jed), source=0.0)
     allocate(visc%BBL_meanKE_loss(isd:ied,jsd:jed), source=0.0)
     allocate(visc%BBL_meanKE_loss_sqrtCd(isd:ied,jsd:jed), source=0.0)
@@ -3449,7 +3393,6 @@ subroutine set_visc_init(Time, G, GV, US, param_file, diag, visc, CS, restart_CS
   if (CS%Channel_drag .or. CS%body_force_drag) then
     allocate(visc%Ray_u(IsdB:IedB,jsd:jed,nz), source=0.0)
     allocate(visc%Ray_v(isd:ied,JsdB:JedB,nz), source=0.0)
-    !$omp target enter data map(to: visc%Ray_u, visc%Ray_v)
     CS%id_Ray_u = register_diag_field('ocean_model', 'Rayleigh_u', diag%axesCuL, &
        Time, 'Rayleigh drag velocity at u points', 'm s-1', conversion=GV%H_to_m*US%s_to_T)
     CS%id_Ray_v = register_diag_field('ocean_model', 'Rayleigh_v', diag%axesCvL, &
@@ -3460,7 +3403,6 @@ subroutine set_visc_init(Time, G, GV, US, param_file, diag, visc, CS, restart_CS
   if (CS%dynamic_viscous_ML) then
     allocate(visc%nkml_visc_u(IsdB:IedB,jsd:jed), source=0.0)
     allocate(visc%nkml_visc_v(isd:ied,JsdB:JedB), source=0.0)
-    !$omp target enter data map(to: visc%nkml_visc_u, visc%nkml_visc_v)
 
     CS%id_nkml_visc_u = register_diag_field('ocean_model', 'nkml_visc_u', &
        diag%axesCu1, Time, 'Number of layers in viscous mixed layer at u points', 'nondim')
@@ -3481,37 +3423,29 @@ subroutine set_visc_end(visc, CS)
                                              !! call to set_visc_init.
 
   if (allocated(visc%bbl_thick_u)) then
-    !$omp target exit data map(delete: visc%bbl_thick_u)
     deallocate(visc%bbl_thick_u)
   endif
   if (allocated(visc%bbl_thick_v)) then
-    !$omp target exit data map(delete: visc%bbl_thick_v)
     deallocate(visc%bbl_thick_v)
   endif
   if (allocated(visc%kv_bbl_u)) then
-    !$omp target exit data map(delete: visc%kv_bbl_u)
     deallocate(visc%kv_bbl_u)
   endif
   if (allocated(visc%kv_bbl_v)) then
-    !$omp target exit data map(delete: visc%kv_bbl_v)
     deallocate(visc%kv_bbl_v)
   endif
   if (allocated(CS%bbl_u)) deallocate(CS%bbl_u)
   if (allocated(CS%bbl_v)) deallocate(CS%bbl_v)
   if (allocated(visc%Ray_u)) then
-    !$omp target exit data map(delete: visc%Ray_u)
     deallocate(visc%Ray_u)
   endif
   if (allocated(visc%Ray_v)) then
-    !$omp target exit data map(delete: visc%Ray_v)
     deallocate(visc%Ray_v)
   endif
   if (allocated(visc%nkml_visc_u)) then
-    !$omp target exit data map(delete: visc%nkml_visc_u)
     deallocate(visc%nkml_visc_u)
   endif
   if (allocated(visc%nkml_visc_v)) then
-    !$omp target exit data map(delete: visc%nkml_visc_v)
     deallocate(visc%nkml_visc_v)
   endif
   if (associated(visc%Kd_shear)) deallocate(visc%Kd_shear)
