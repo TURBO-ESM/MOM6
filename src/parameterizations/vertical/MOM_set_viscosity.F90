@@ -2050,13 +2050,43 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   type(set_visc_CS),       intent(inout) :: CS   !< The control structure returned by a previous
                                                  !! call to set_visc_init.
 
-  call set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
+  ! Local variables
+  real :: U_star_2d(SZI_(G),SZJ_(G)) ! The wind friction velocity in thickness-based units,
+                ! calculated using the Boussinesq reference density or the time-evolving
+                ! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
+
+  if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
+         "Module must be initialized before it is used.")
+
+  ! TODO: Remove this check and move it outside of the function call.
+  if (.not.(CS%dynamic_viscous_ML .or. associated(forces%frac_shelf_u) .or. &
+            associated(forces%frac_shelf_v)) ) return
+
+  ! NOTE: Requried since this is called by the GPU-enabled dycore, but it could
+  !   also be implicitly fixing other functions.
+
+  if (associated(forces%frac_shelf_u) .neqv. associated(forces%frac_shelf_v)) &
+    call MOM_error(FATAL, "set_viscous_ML: one of forces%frac_shelf_u and "//&
+                   "forces%frac_shelf_v is associated, but the other is not.")
+
+  ! Extract the friction velocity from the forcing type.
+  call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
+
+  call set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US, CS)
+
+  if (CS%debug) then
+    if (allocated(visc%nkml_visc_u) .and. allocated(visc%nkml_visc_v)) &
+      call uvchksum("nkml_visc_[uv]", visc%nkml_visc_u, visc%nkml_visc_v, &
+                    G%HI, haloshift=0, scalar_pair=.true.)
+  endif
+  if (CS%id_nkml_visc_u > 0) call post_data(CS%id_nkml_visc_u, visc%nkml_visc_u, CS%diag)
+  if (CS%id_nkml_visc_v > 0) call post_data(CS%id_nkml_visc_v, visc%nkml_visc_v, CS%diag)
 
 end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
+subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US, CS)
   type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
@@ -2070,6 +2100,10 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
                                                  !! thermodynamic fields. Absent fields have
                                                  !! NULL pointers.
   type(mech_forcing),      intent(in)    :: forces !< A structure with the driving mechanical forces
+  real, dimension(SZI_(G),SZJ_(G)), &
+                           intent(in)    :: U_star_2d !< The wind friction velocity in thickness-based units,
+                                                      !! calculated using the Boussinesq reference density or the time-evolving
+                                                      !! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
   type(vertvisc_type),     intent(inout) :: visc !< A structure containing vertical viscosities and
                                                  !! related fields.
   real,                    intent(in)    :: dt   !< Time increment [T ~> s].
@@ -2114,9 +2148,6 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   real, dimension(SZI_(G),SZJB_(G)) :: &
     mask_v      ! A mask that disables any contributions from v points that
                 ! are land or past open boundary conditions [nondim], 0 or 1.
-  real :: U_star_2d(SZI_(G),SZJ_(G)) ! The wind friction velocity in thickness-based units,
-                ! calculated using the Boussinesq reference density or the time-evolving
-                ! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
   real :: h_at_vel(SZIB_(G),SZK_(GV))! Layer thickness at velocity points,
                 ! using an upwind-biased second order accurate estimate based
                 ! on the previous velocity direction [H ~> m or kg m-2].
@@ -2198,16 +2229,6 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
   nkmb = GV%nk_rho_varies ; nkml = GV%nkml
 
-  if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
-         "Module must be initialized before it is used.")
-
-  ! TODO: Remove this check and move it outside of the function call.
-  if (.not.(CS%dynamic_viscous_ML .or. associated(forces%frac_shelf_u) .or. &
-            associated(forces%frac_shelf_v)) ) return
-
-  ! NOTE: Requried since this is called by the GPU-enabled dycore, but it could
-  !   also be implicitly fixing other functions.
-
   Rho0x400_G = 400.0*(GV%H_to_RZ / GV%g_Earth_Z_T2)
   cdrag_sqrt = sqrt(CS%cdrag)
   cdrag_sqrt_H = cdrag_sqrt * US%L_to_m * GV%m_to_H
@@ -2221,13 +2242,6 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   h_tiny = 2.0*GV%Angstrom_H + h_neglect
   dz_neglect = GV%dZ_subroundoff
   g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
-
-  if (associated(forces%frac_shelf_u) .neqv. associated(forces%frac_shelf_v)) &
-    call MOM_error(FATAL, "set_viscous_ML: one of forces%frac_shelf_u and "//&
-                   "forces%frac_shelf_v is associated, but the other is not.")
-
-  ! Extract the friction velocity from the forcing type.
-  call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
 
   if (associated(forces%frac_shelf_u)) then
     ! This configuration has ice shelves, and the appropriate variables need to be
@@ -2836,14 +2850,6 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
     endif ! do_any_shelf
 
   enddo ! J-loop at v-points
-
-  if (CS%debug) then
-    if (allocated(visc%nkml_visc_u) .and. allocated(visc%nkml_visc_v)) &
-      call uvchksum("nkml_visc_[uv]", visc%nkml_visc_u, visc%nkml_visc_v, &
-                    G%HI, haloshift=0, scalar_pair=.true.)
-  endif
-  if (CS%id_nkml_visc_u > 0) call post_data(CS%id_nkml_visc_u, visc%nkml_visc_u, CS%diag)
-  if (CS%id_nkml_visc_v > 0) call post_data(CS%id_nkml_visc_v, visc%nkml_visc_v, CS%diag)
 
 end subroutine set_viscous_ML_TR
 
