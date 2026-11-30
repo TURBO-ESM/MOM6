@@ -288,12 +288,9 @@ subroutine PressureForce_Mont_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, S
     if (use_EOS) then
       call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
       call dz_geo_a%alloc(lb=LBOUND(dz_geo), ub=UBOUND(dz_geo), source=dz_geo)
-      !$OMP parallel do default(shared)
-      do k=1,nz
-        call int_specific_vol_dp_TR(k, tv_a%T_a, tv_a%S_a, p_a, &
-                                    0.0, G%HI, tv_a%eqn_of_state, US, dz_geo_a, intp_dza_a, intx_dza_a, &
-                                    inty_dza_a, halo_size=1, bathyP_a=bathyP_a, P_surf_a=P_surf_a)
-      enddo
+      call int_specific_vol_dp_TR(1, nz, tv_a%T_a, tv_a%S_a, p_a, &
+                                  0.0, G%HI, tv_a%eqn_of_state, US, dz_geo_a, intp_dza_a, intx_dza_a, &
+                                  inty_dza_a, halo_size=1, bathyP_a=bathyP_a, P_surf_a=P_surf_a)
       call dz_geo_a%copy2F(dz_geo)
       call p_a%free() ; call dz_geo_a%free()
       !$OMP parallel do default(shared)

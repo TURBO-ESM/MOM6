@@ -572,37 +572,37 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
     call p_top_a%alloc(lb=[G%isd,G%jsd], ub=[G%ied,G%jed], source=p(:,:,1))
     call p_bot_a%alloc(lb=[G%isd,G%jsd], ub=[G%ied,G%jed], source=p(:,:,nz+1))
   endif
-  !$OMP parallel do default(shared) private(alpha_anom,dp)
-  do k=1,nz
-    ! Calculate 4 integrals through the layer that are required in the
-    ! subsequent calculation.
-    if (use_EOS) then
-      if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
-        if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
-          call int_spec_vol_dp_generic_plm(k, T_t_a, T_b_a, S_t_a, S_b_a, &
-                    p_a, alpha_ref, dp_neglect, p_bot_a, G%HI, &
-                    tv_a%eqn_of_state, US, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
-                    P_surf_a=p_top_a, MassWghtInterp=CS%MassWghtInterp, &
-                    MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
-        elseif ( CS%Recon_Scheme == 2 ) then
-        !  call int_spec_vol_dp_generic_ppm ( tv%T(:,:,k), T_t(:,:,k), T_b(:,:,k), &
-        !            tv%S(:,:,k), S_t(:,:,k), S_b(:,:,k), p(:,:,K), p(:,:,K+1), &
-        !            alpha_ref, G%HI, tv%eqn_of_state, dza(:,:,k), intp_dza(:,:,k), &
-        !            intx_dza(:,:,k), inty_dza(:,:,k), P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp)
-        endif
-      else
-        call int_specific_vol_dp_TR(k, tv_use%T_a, tv_use%S_a, p_a, &
-                               alpha_ref, G%HI, tv_a%eqn_of_state, &
-                               US, dza_a, intp_dza_a, intx_dza_a, &
-                               inty_dza_a, bathyP_a=p_bot_a, P_surf_a=p_top_a, dP_tiny=dp_neglect, &
-                               MassWghtInterp=CS%MassWghtInterp, &
-                               MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
+  ! Calculate 4 integrals through the layer that are required in the
+  ! subsequent calculation.
+  if (use_EOS) then
+    if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
+      if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
+        call int_spec_vol_dp_generic_plm(1, nz, T_t_a, T_b_a, S_t_a, S_b_a, &
+                  p_a, alpha_ref, dp_neglect, p_bot_a, G%HI, &
+                  tv_a%eqn_of_state, US, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
+                  P_surf_a=p_top_a, MassWghtInterp=CS%MassWghtInterp, &
+                  MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
+      elseif ( CS%Recon_Scheme == 2 ) then
+      !  call int_spec_vol_dp_generic_ppm ( tv%T(:,:,k), T_t(:,:,k), T_b(:,:,k), &
+      !            tv%S(:,:,k), S_t(:,:,k), S_b(:,:,k), p(:,:,K), p(:,:,K+1), &
+      !            alpha_ref, G%HI, tv%eqn_of_state, dza(:,:,k), intp_dza(:,:,k), &
+      !            intx_dza(:,:,k), inty_dza(:,:,k), P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp)
       endif
-      if (CS%do_MassWt_diag) &
-        call diagnose_mass_weight_p(k, p_a, p_bot_a, p_top_a, dp_neglect, CS%MassWghtInterp, &
-                                    G%HI, MassWt_u_a, MassWt_v_a, &
-                                    MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
     else
+      call int_specific_vol_dp_TR(1, nz, tv_use%T_a, tv_use%S_a, p_a, &
+                             alpha_ref, G%HI, tv_a%eqn_of_state, &
+                             US, dza_a, intp_dza_a, intx_dza_a, &
+                             inty_dza_a, bathyP_a=p_bot_a, P_surf_a=p_top_a, dP_tiny=dp_neglect, &
+                             MassWghtInterp=CS%MassWghtInterp, &
+                             MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
+    endif
+    if (CS%do_MassWt_diag) &
+      call diagnose_mass_weight_p(1, nz, p_a, p_bot_a, p_top_a, dp_neglect, CS%MassWghtInterp, &
+                                  G%HI, MassWt_u_a, MassWt_v_a, &
+                                  MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
+  else
+    !$OMP parallel do default(shared) private(alpha_anom,dp)
+    do k=1,nz
       alpha_anom = 1.0 / GV%Rlay(k) - alpha_ref
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         dp(i,j) = H_to_RL2_T2 * h(i,j,k)
@@ -615,8 +615,8 @@ subroutine PressureForce_FV_nonBouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL
       do J=Jsq,Jeq ; do i=is,ie
         inty_dza(i,j,k) = 0.5 * alpha_anom * (dp(i,j)+dp(i,j+1))
       enddo ; enddo
-    endif
-  enddo
+    enddo
+  endif
   call p_a%free() ; call p_top_a%free() ; call p_bot_a%free()
 
   !   The bottom geopotential anomaly is calculated first so that the increments

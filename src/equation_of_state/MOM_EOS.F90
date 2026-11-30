@@ -1660,9 +1660,11 @@ end function EOS_domain
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the
 !! use of Boole's rule to do the horizontal integrals, and from a truncation in the
 !! series for log(1-eps/1+eps) that assumes that |eps| < 0.34.
-subroutine analytic_int_specific_vol_dp(k, T_a, S_a, p_a, alpha_ref, HI, EOS, dza_a, intp_dza_a, intx_dza_a, &
-                                        inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
-  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
+subroutine analytic_int_specific_vol_dp(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, EOS, dza_a, intp_dza_a, &
+                                        intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, &
+                                        MassWghtInterp)
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI  !< The horizontal index structure
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
@@ -1705,22 +1707,22 @@ subroutine analytic_int_specific_vol_dp(k, T_a, S_a, p_a, alpha_ref, HI, EOS, dz
       dRdT_scale = EOS%kg_m3_to_R * EOS%C_to_degC
       dRdS_scale = EOS%kg_m3_to_R * EOS%S_to_ppt
       dRdp_scale = EOS%kg_m3_to_R * EOS%RL2_T2_to_Pa
-      call int_spec_vol_dp_linear(k, T_a, S_a, p_a, alpha_ref, HI, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
+      call int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
                           dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, dRdp_scale*EOS%dRho_dp, &
                           dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
                           bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
     case (EOS_WRIGHT)
-      call int_spec_vol_dp_wright(k, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+      call int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_FULL)
-      call int_spec_vol_dp_wright_full(k, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+      call int_spec_vol_dp_wright_full(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_REDUCED)
-      call int_spec_vol_dp_wright_red(k, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
+      call int_spec_vol_dp_wright_red(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, dza_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, &
                                   temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)

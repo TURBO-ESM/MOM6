@@ -506,10 +506,11 @@ end subroutine int_density_dz_linear
 !! pressure across layers of geopotential anomalies, which are required for
 !! calculating the finite-volume form pressure accelerations in a non-Boussinesq
 !! model.  Specific volume is assumed to vary linearly between adjacent points.
-subroutine int_spec_vol_dp_linear(k, T_a, S_a, p_a, alpha_ref, HI, Rho_T0_S0, dRho_dT, dRho_dS, dRho_dp, &
-                                  dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, &
-                                  dP_neglect, MassWghtInterp)
-  integer,              intent(in)  :: k   !< Layer index to calculate integrals for
+subroutine int_spec_vol_dp_linear(kstart, kend, T_a, S_a, p_a, alpha_ref, HI, Rho_T0_S0, dRho_dT, dRho_dS, &
+                                  dRho_dp, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, bathyP_a, &
+                                  P_surf_a, dP_neglect, MassWghtInterp)
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(hor_index_type), intent(in)  :: HI        !< The ocean's horizontal index type.
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
@@ -581,173 +582,176 @@ subroutine int_spec_vol_dp_linear(k, T_a, S_a, p_a, alpha_ref, HI, Rho_T0_S0, dR
   real, dimension(:,:), contiguous, pointer :: P_surf ! P_surf_a viewed as an array [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: p_t ! Pressure at the top of the layer [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: p_b ! Pressure at the top of the layer [R L2 T-2 ~> Pa]
+  integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
   nullify(intp_dza, intx_dza, inty_dza, bathyP, P_surf)
-  call p_a%view(view3d)
-  p_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  p_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
-  call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  call dza_a%view(view3d) ; dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  if (intp_dza_a%associated()) then
-    call intp_dza_a%view(view3d) ; intp_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (intx_dza_a%associated()) then
-    call intx_dza_a%view(view3d) ; intx_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
-  if (inty_dza_a%associated()) then
-    call inty_dza_a%view(view3d) ; inty_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
-  endif
   if (bathyP_a%associated()) call bathyP_a%view(bathyP)
   if (P_surf_a%associated()) call P_surf_a%view(P_surf)
-
-  Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
-  halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
-  ish = HI%isc-halo ; ieh = HI%iec+halo ; jsh = HI%jsc-halo ; jeh = HI%jec+halo
-  if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
-  if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
-
-  do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
-  if (present(MassWghtInterp)) then
-    do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-    top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-    massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
-  endif
-
-  lambda = 0.0 ; if (dRho_dp/=0.0) lambda = 1.0 / dRho_dp
-  do j=jsh,jeh ; do i=ish,ieh
-    dp = p_b(i,j) - p_t(i,j)
-    p_ave = 0.5 * (p_t(i,j) + p_b(i,j))
-
-    drho = (dRho_dT * T(i,j) + dRho_dS * S(i,j)) + dRho_dp * p_ave
-    alpha_p_ave = 1.0 / (Rho_T0_S0 + drho)
-
-    ! A realistic upbound of eps is ~0.02, using dRho_dp ~ (1500 m/s)**(-2), alpha_p_ave ~ 1/(1030 kg/m3)
-    ! and dp ~ 1e8 Pa [~dz=10000m]. And if we use dp ~ 1e6 [~dz=100m], eps ~ 2e-4.
-    ! Analytically dza = 1/dRho_dp * ln[(1+eps)/(1-eps)] - alpha_ref * dp, and the expression here gives the first
-    ! five terms from its Taylor series with a truncation error of O(eps**11), which is beyond double floating
-    ! point precision.
-    eps = 0.5 * (dRho_dp * dp) * alpha_p_ave ; eps2 = eps * eps
-    ! alpha_anom = 1.0/(Rho_T0_S0 + dRho) - alpha_ref
-    alpha_anom = ((1.0 - Rho_T0_S0 * alpha_ref) - drho * alpha_ref) / (Rho_T0_S0 + drho)
-    ! The following expression would be more efficient but I suspect it changes answer.
-    ! alpha_anom = ((1.0 - Rho_T0_S0 * alpha_ref) - drho * alpha_ref) * alpha_p_ave
-    rem = (lambda * eps2) * (C1_3 + eps2 * (0.2 + eps2 * (C1_7 + C1_9 * eps2)))
-    dza(i,j) = alpha_anom * dp + 2.0 * eps * rem
-    if (intp_dza_a%associated()) &
-      intp_dza(i,j) = 0.5 * alpha_anom * dp**2 - dp * ((1.0 - eps) * rem)
-  enddo ; enddo
-
-  if (intx_dza_a%associated()) then ; do j=HI%jsc,HI%jec ; do I=Isq,Ieq
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight .and. massWeight_bug) then
-      hWght = max(0., bathyP(i,j)-p_t(i+1,j), bathyP(i+1,j)-p_t(i,j))
-    elseif (do_massWeight) then
-      hWght = max(0., p_t(i+1,j)-bathyP(i,j), p_t(i,j)-bathyP(i+1,j))
+  do k=kstart,kend
+    call p_a%view(view3d)
+    p_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    p_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+    call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call dza_a%view(view3d) ; dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    if (intp_dza_a%associated()) then
+      call intp_dza_a%view(view3d) ; intp_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
-    if (top_massWeight) &
-      hWght = max(hWght, P_surf(i,j)-p_b(i+1,j), P_surf(i+1,j)-p_b(i,j))
-
-    if (hWght <= 0.0) then
-      dpL = p_b(i,j) - p_t(i,j) ; dpR = p_b(i+1,j) - p_t(i+1,j)
-
-      p_ave = 0.5 * (p_b(i,j) + p_t(i,j))
-      drho = (dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp * p_ave
-      aaL = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
-
-      p_ave = 0.5 * (p_b(i+1,j) + p_t(i+1,j))
-      drho = (dRho_dT*T(i+1,j) + dRho_dS*S(i+1,j)) + dRho_dp * p_ave
-      aaR = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
-
-      intx_dza(i,j) = C1_6 * (2.0*((dpL*aaL) + (dpR*aaR)) + ((dpL*aaR) + (dpR*aaL)))
-    else
-      hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
-      hR = (p_b(i+1,j) - p_t(i+1,j)) + dP_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
-
-      intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
-      do m=2,4
-        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
-
-        ! T, S, and p are interpolated in the horizontal.  The p interpolation
-        ! is linear, but for T and S it may be thickness weighted.
-        dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i+1,j) - p_t(i+1,j)))
-        p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i+1,j)+p_b(i+1,j))))
-
-        drho = (dRho_dT*((wtT_L*T(i,j)) + (wtT_R*T(i+1,j))) + &
-                dRho_dS*((wtT_L*S(i,j)) + (wtT_R*S(i+1,j)))) + dRho_dp * p_ave
-        ! alpha_anom = 1.0/(Rho_T0_S0  + drho)) - alpha_ref
-        alpha_anom = ((1.0-Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
-        intp(m) = alpha_anom*dp
-      enddo
-      ! Use Boole's rule to integrate the interface height anomaly values in y.
-      intx_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
-                             12.0*intp(3))
+    if (intx_dza_a%associated()) then
+      call intx_dza_a%view(view3d) ; intx_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
-  enddo ; enddo ; endif
-
-  if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=HI%isc,HI%iec
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight .and. massWeight_bug) then
-      hWght = max(0., bathyP(i,j)-p_t(i,j+1), bathyP(i,j+1)-p_t(i,j))
-    elseif (do_massWeight) then
-      hWght = max(0., p_t(i,j+1)-bathyP(i,j), p_t(i,j)-bathyP(i,j+1))
+    if (inty_dza_a%associated()) then
+      call inty_dza_a%view(view3d) ; inty_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
-    if (top_massWeight) &
-      hWght = max(hWght, P_surf(i,j)-p_b(i,j+1), P_surf(i,j+1)-p_b(i,j))
 
-    if (hWght <= 0.0) then
-      dpL = p_b(i,j) - p_t(i,j) ; dpR = p_b(i,j+1) - p_t(i,j+1)
+    Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
+    halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
+    ish = HI%isc-halo ; ieh = HI%iec+halo ; jsh = HI%jsc-halo ; jeh = HI%jec+halo
+    if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
+    if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
 
-      p_ave = 0.5 * (p_b(i,j) + p_t(i,j)) + dRho_dp * p_ave
-      drho = (dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp * p_ave
-      aaL = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
-
-      p_ave = 0.5 * (p_b(i,j+1) + p_t(i,j+1)) + dRho_dp * p_ave
-      drho = (dRho_dT*T(i,j+1) + dRho_dS*S(i,j+1)) + dRho_dp * p_ave
-      aaR = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
-
-      inty_dza(i,j) = C1_6 * (2.0*((dpL*aaL) + (dpR*aaR)) + ((dpL*aaR) + (dpR*aaL)))
-    else
-      hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
-      hR = (p_b(i,j+1) - p_t(i,j+1)) + dP_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
-
-      intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
-      do m=2,4
-        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
-
-        ! T, S, and p are interpolated in the horizontal.  The p interpolation
-        ! is linear, but for T and S it may be thickness weighted.
-        dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i,j+1) - p_t(i,j+1)))
-        p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i,j+1)+p_b(i,j+1))))
-
-        drho = (dRho_dT*((wtT_L*T(i,j)) + (wtT_R*T(i,j+1))) + &
-                dRho_dS*((wtT_L*S(i,j)) + (wtT_R*S(i,j+1)))) + dRho_dp * p_ave
-        ! alpha_anom = 1.0/(Rho_T0_S0  + drho)) - alpha_ref
-        alpha_anom = ((1.0-Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
-        intp(m) = alpha_anom*dp
-      enddo
-      ! Use Boole's rule to integrate the interface height anomaly values in y.
-      inty_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
-                             12.0*intp(3))
+    do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
+    if (present(MassWghtInterp)) then
+      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
+      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
+      massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
     endif
-  enddo ; enddo ; endif
+
+    lambda = 0.0 ; if (dRho_dp/=0.0) lambda = 1.0 / dRho_dp
+    do j=jsh,jeh ; do i=ish,ieh
+      dp = p_b(i,j) - p_t(i,j)
+      p_ave = 0.5 * (p_t(i,j) + p_b(i,j))
+
+      drho = (dRho_dT * T(i,j) + dRho_dS * S(i,j)) + dRho_dp * p_ave
+      alpha_p_ave = 1.0 / (Rho_T0_S0 + drho)
+
+      ! A realistic upbound of eps is ~0.02, using dRho_dp ~ (1500 m/s)**(-2), alpha_p_ave ~ 1/(1030 kg/m3)
+      ! and dp ~ 1e8 Pa [~dz=10000m]. And if we use dp ~ 1e6 [~dz=100m], eps ~ 2e-4.
+      ! Analytically dza = 1/dRho_dp * ln[(1+eps)/(1-eps)] - alpha_ref * dp, and the expression here gives the first
+      ! five terms from its Taylor series with a truncation error of O(eps**11), which is beyond double floating
+      ! point precision.
+      eps = 0.5 * (dRho_dp * dp) * alpha_p_ave ; eps2 = eps * eps
+      ! alpha_anom = 1.0/(Rho_T0_S0 + dRho) - alpha_ref
+      alpha_anom = ((1.0 - Rho_T0_S0 * alpha_ref) - drho * alpha_ref) / (Rho_T0_S0 + drho)
+      ! The following expression would be more efficient but I suspect it changes answer.
+      ! alpha_anom = ((1.0 - Rho_T0_S0 * alpha_ref) - drho * alpha_ref) * alpha_p_ave
+      rem = (lambda * eps2) * (C1_3 + eps2 * (0.2 + eps2 * (C1_7 + C1_9 * eps2)))
+      dza(i,j) = alpha_anom * dp + 2.0 * eps * rem
+      if (intp_dza_a%associated()) &
+        intp_dza(i,j) = 0.5 * alpha_anom * dp**2 - dp * ((1.0 - eps) * rem)
+    enddo ; enddo
+
+    if (intx_dza_a%associated()) then ; do j=HI%jsc,HI%jec ; do I=Isq,Ieq
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight .and. massWeight_bug) then
+        hWght = max(0., bathyP(i,j)-p_t(i+1,j), bathyP(i+1,j)-p_t(i,j))
+      elseif (do_massWeight) then
+        hWght = max(0., p_t(i+1,j)-bathyP(i,j), p_t(i,j)-bathyP(i+1,j))
+      endif
+      if (top_massWeight) &
+        hWght = max(hWght, P_surf(i,j)-p_b(i+1,j), P_surf(i+1,j)-p_b(i,j))
+
+      if (hWght <= 0.0) then
+        dpL = p_b(i,j) - p_t(i,j) ; dpR = p_b(i+1,j) - p_t(i+1,j)
+
+        p_ave = 0.5 * (p_b(i,j) + p_t(i,j))
+        drho = (dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp * p_ave
+        aaL = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
+
+        p_ave = 0.5 * (p_b(i+1,j) + p_t(i+1,j))
+        drho = (dRho_dT*T(i+1,j) + dRho_dS*S(i+1,j)) + dRho_dp * p_ave
+        aaR = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
+
+        intx_dza(i,j) = C1_6 * (2.0*((dpL*aaL) + (dpR*aaR)) + ((dpL*aaR) + (dpR*aaL)))
+      else
+        hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
+        hR = (p_b(i+1,j) - p_t(i+1,j)) + dP_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+
+        intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
+        do m=2,4
+          wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+          wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+
+          ! T, S, and p are interpolated in the horizontal.  The p interpolation
+          ! is linear, but for T and S it may be thickness weighted.
+          dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i+1,j) - p_t(i+1,j)))
+          p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i+1,j)+p_b(i+1,j))))
+
+          drho = (dRho_dT*((wtT_L*T(i,j)) + (wtT_R*T(i+1,j))) + &
+                  dRho_dS*((wtT_L*S(i,j)) + (wtT_R*S(i+1,j)))) + dRho_dp * p_ave
+          ! alpha_anom = 1.0/(Rho_T0_S0  + drho)) - alpha_ref
+          alpha_anom = ((1.0-Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
+          intp(m) = alpha_anom*dp
+        enddo
+        ! Use Boole's rule to integrate the interface height anomaly values in y.
+        intx_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
+                               12.0*intp(3))
+      endif
+    enddo ; enddo ; endif
+
+    if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=HI%isc,HI%iec
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight .and. massWeight_bug) then
+        hWght = max(0., bathyP(i,j)-p_t(i,j+1), bathyP(i,j+1)-p_t(i,j))
+      elseif (do_massWeight) then
+        hWght = max(0., p_t(i,j+1)-bathyP(i,j), p_t(i,j)-bathyP(i,j+1))
+      endif
+      if (top_massWeight) &
+        hWght = max(hWght, P_surf(i,j)-p_b(i,j+1), P_surf(i,j+1)-p_b(i,j))
+
+      if (hWght <= 0.0) then
+        dpL = p_b(i,j) - p_t(i,j) ; dpR = p_b(i,j+1) - p_t(i,j+1)
+
+        p_ave = 0.5 * (p_b(i,j) + p_t(i,j)) + dRho_dp * p_ave
+        drho = (dRho_dT*T(i,j) + dRho_dS*S(i,j)) + dRho_dp * p_ave
+        aaL = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
+
+        p_ave = 0.5 * (p_b(i,j+1) + p_t(i,j+1)) + dRho_dp * p_ave
+        drho = (dRho_dT*T(i,j+1) + dRho_dS*S(i,j+1)) + dRho_dp * p_ave
+        aaR = ((1.0 - Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
+
+        inty_dza(i,j) = C1_6 * (2.0*((dpL*aaL) + (dpR*aaR)) + ((dpL*aaR) + (dpR*aaL)))
+      else
+        hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
+        hR = (p_b(i,j+1) - p_t(i,j+1)) + dP_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+
+        intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
+        do m=2,4
+          wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+          wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+
+          ! T, S, and p are interpolated in the horizontal.  The p interpolation
+          ! is linear, but for T and S it may be thickness weighted.
+          dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i,j+1) - p_t(i,j+1)))
+          p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i,j+1)+p_b(i,j+1))))
+
+          drho = (dRho_dT*((wtT_L*T(i,j)) + (wtT_R*T(i,j+1))) + &
+                  dRho_dS*((wtT_L*S(i,j)) + (wtT_R*S(i,j+1)))) + dRho_dp * p_ave
+          ! alpha_anom = 1.0/(Rho_T0_S0  + drho)) - alpha_ref
+          alpha_anom = ((1.0-Rho_T0_S0*alpha_ref) - drho*alpha_ref) / (Rho_T0_S0 + drho)
+          intp(m) = alpha_anom*dp
+        enddo
+        ! Use Boole's rule to integrate the interface height anomaly values in y.
+        inty_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
+                               12.0*intp(3))
+      endif
+    enddo ; enddo ; endif
+  enddo
 end subroutine int_spec_vol_dp_linear
 
 !> Calculate the in-situ density for 1D arraya inputs and outputs.
