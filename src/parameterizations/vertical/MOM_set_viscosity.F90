@@ -170,13 +170,72 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
                                                   !! call to set_visc_init.
   type(porous_barrier_type),intent(in)    :: pbv  !< porous barrier fractional cell metrics
 
-  call set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
+  ! Local variables
+  real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
+
+  if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(BBL): "//&
+         "Module must be initialized before it is used.")
+
+  if (.not.CS%bottomdraglaw) return
+
+  if (CS%debug) then
+    call uvchksum("Start set_viscous_BBL [uv]", u, v, G%HI, haloshift=1, unscale=US%L_T_to_m_s)
+    call hchksum(h,"Start set_viscous_BBL h", G%HI, haloshift=1, unscale=GV%H_to_m)
+    if (associated(tv%T)) call hchksum(tv%T, "Start set_viscous_BBL T", G%HI, haloshift=1, unscale=US%C_to_degC)
+    if (associated(tv%S)) call hchksum(tv%S, "Start set_viscous_BBL S", G%HI, haloshift=1, unscale=US%S_to_ppt)
+    if (allocated(tv%SpV_avg)) &
+      call hchksum(tv%SpV_avg, "Start set_viscous_BBL SpV_avg", G%HI, haloshift=1, unscale=US%kg_m3_to_R)
+    if (allocated(tv%SpV_avg)) call hchksum(tv%SpV_avg, "Cornerless SpV_avg", G%HI, &
+                                            haloshift=1, omit_corners=.true., unscale=US%kg_m3_to_R)
+    if (associated(tv%T)) call hchksum(tv%T, "Cornerless T", G%HI, haloshift=1, &
+                                       omit_corners=.true., unscale=US%C_to_degC)
+    if (associated(tv%S)) call hchksum(tv%S, "Cornerless S", G%HI, haloshift=1, &
+                                       omit_corners=.true., unscale=US%S_to_ppt)
+  endif
+
+  ! Find the vertical distances across layers.
+  call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1, do_offload=.true.)
+
+  call set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
+
+! Offer diagnostics for averaging
+  if (CS%id_bbl_thick_u > 0) &
+    call post_data(CS%id_bbl_thick_u, visc%bbl_thick_u, CS%diag)
+  if (CS%id_kv_bbl_u > 0) &
+    call post_data(CS%id_kv_bbl_u, visc%kv_bbl_u, CS%diag)
+  if (CS%id_bbl_u > 0) &
+    call post_data(CS%id_bbl_u, CS%bbl_u, CS%diag)
+  if (CS%id_bbl_thick_v > 0) &
+    call post_data(CS%id_bbl_thick_v, visc%bbl_thick_v, CS%diag)
+  if (CS%id_kv_bbl_v > 0) &
+    call post_data(CS%id_kv_bbl_v, visc%kv_bbl_v, CS%diag)
+  if (CS%id_bbl_v > 0) &
+    call post_data(CS%id_bbl_v, CS%bbl_v, CS%diag)
+  if (CS%id_Ray_u > 0) &
+    call post_data(CS%id_Ray_u, visc%Ray_u, CS%diag)
+  if (CS%id_Ray_v > 0) &
+    call post_data(CS%id_Ray_v, visc%Ray_v, CS%diag)
+
+  if (CS%debug) then
+    if (allocated(visc%Ray_u) .and. allocated(visc%Ray_v)) then
+      call uvchksum("Ray [uv]", visc%Ray_u, visc%Ray_v, G%HI, haloshift=0, &
+                    unscale=GV%H_to_m*US%s_to_T, scalar_pair=.true.)
+    endif
+    if (allocated(visc%kv_bbl_u) .and. allocated(visc%kv_bbl_v)) then
+      call uvchksum("kv_bbl_[uv]", visc%kv_bbl_u, visc%kv_bbl_v, G%HI, &
+                    haloshift=0, unscale=GV%HZ_T_to_m2_s, scalar_pair=.true.)
+    endif
+    if (allocated(visc%bbl_thick_u) .and. allocated(visc%bbl_thick_v)) then
+      call uvchksum("bbl_thick_[uv]", visc%bbl_thick_u, visc%bbl_thick_v, &
+                    G%HI, haloshift=0, unscale=US%Z_to_m, scalar_pair=.true.)
+    endif
+  endif
 
 end subroutine set_viscous_BBL
 
 !> The implementation of set_viscous_BBL (the root of its call tree): calculates the thickness of
 !! the bottom boundary layer and the viscosity within that layer.
-subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
+subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
   type(ocean_grid_type),    intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type),  intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),    intent(in)    :: US   !< A dimensional unit scaling type
@@ -186,6 +245,8 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
                             intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                             intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
+                            intent(in)    :: dz   !< Height change across layers [Z ~> m]
   type(thermo_var_ptrs),    intent(in)    :: tv   !< A structure containing pointers to any
                                                   !! available thermodynamic fields. Absent fields
                                                   !! have NULL pointers.
@@ -244,7 +305,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
                 ! velocity point [R-1 ~> m3 kg-1].
     Rml_vel     ! Arithmetic mean of the layer coordinate densities adjacent
                 ! to a velocity point [R ~> kg m-3].
-  real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
 
   real :: h_vel_pos        ! The arithmetic mean thickness at a velocity point
                            ! plus H_neglect to avoid 0 values [H ~> m or kg m-2].
@@ -367,26 +427,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
   Rho0x400_G = 400.0*(GV%H_to_RZ / GV%g_Earth_Z_T2)
   tideampfac2_x_0p5 = CS%tideampfac2*0.5
 
-  if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(BBL): "//&
-         "Module must be initialized before it is used.")
-
-  if (.not.CS%bottomdraglaw) return
-
-  if (CS%debug) then
-    call uvchksum("Start set_viscous_BBL [uv]", u, v, G%HI, haloshift=1, unscale=US%L_T_to_m_s)
-    call hchksum(h,"Start set_viscous_BBL h", G%HI, haloshift=1, unscale=GV%H_to_m)
-    if (associated(tv%T)) call hchksum(tv%T, "Start set_viscous_BBL T", G%HI, haloshift=1, unscale=US%C_to_degC)
-    if (associated(tv%S)) call hchksum(tv%S, "Start set_viscous_BBL S", G%HI, haloshift=1, unscale=US%S_to_ppt)
-    if (allocated(tv%SpV_avg)) &
-      call hchksum(tv%SpV_avg, "Start set_viscous_BBL SpV_avg", G%HI, haloshift=1, unscale=US%kg_m3_to_R)
-    if (allocated(tv%SpV_avg)) call hchksum(tv%SpV_avg, "Cornerless SpV_avg", G%HI, &
-                                            haloshift=1, omit_corners=.true., unscale=US%kg_m3_to_R)
-    if (associated(tv%T)) call hchksum(tv%T, "Cornerless T", G%HI, haloshift=1, &
-                                       omit_corners=.true., unscale=US%C_to_degC)
-    if (associated(tv%S)) call hchksum(tv%S, "Cornerless S", G%HI, haloshift=1, &
-                                       omit_corners=.true., unscale=US%S_to_ppt)
-  endif
-
   use_BBL_EOS = associated(tv%eqn_of_state) .and. CS%BBL_use_EOS
   OBC => CS%OBC
 
@@ -399,9 +439,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
   endif
   BBL_thick_max = G%Rad_Earth_L * US%L_to_Z
   K2 = max(nkmb+1, 2)
-
-  ! Find the vertical distances across layers.
-  call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1, do_offload=.true.)
 
 !  With a linear drag law, the friction velocity is already known.
 !  if (CS%linear_drag) ustar(:) = cdrag_sqrt_H*CS%drag_bg_vel
@@ -1195,39 +1232,6 @@ subroutine set_viscous_BBL_TR(u, v, h, tv, visc, G, GV, US, CS, pbv)
       endif
     endif ; enddo ; enddo ! end of i & j loops
   enddo ! end of m loop
-
-! Offer diagnostics for averaging
-  if (CS%id_bbl_thick_u > 0) &
-    call post_data(CS%id_bbl_thick_u, visc%bbl_thick_u, CS%diag)
-  if (CS%id_kv_bbl_u > 0) &
-    call post_data(CS%id_kv_bbl_u, visc%kv_bbl_u, CS%diag)
-  if (CS%id_bbl_u > 0) &
-    call post_data(CS%id_bbl_u, CS%bbl_u, CS%diag)
-  if (CS%id_bbl_thick_v > 0) &
-    call post_data(CS%id_bbl_thick_v, visc%bbl_thick_v, CS%diag)
-  if (CS%id_kv_bbl_v > 0) &
-    call post_data(CS%id_kv_bbl_v, visc%kv_bbl_v, CS%diag)
-  if (CS%id_bbl_v > 0) &
-    call post_data(CS%id_bbl_v, CS%bbl_v, CS%diag)
-  if (CS%id_Ray_u > 0) &
-    call post_data(CS%id_Ray_u, visc%Ray_u, CS%diag)
-  if (CS%id_Ray_v > 0) &
-    call post_data(CS%id_Ray_v, visc%Ray_v, CS%diag)
-
-  if (CS%debug) then
-    if (allocated(visc%Ray_u) .and. allocated(visc%Ray_v)) then
-      call uvchksum("Ray [uv]", visc%Ray_u, visc%Ray_v, G%HI, haloshift=0, &
-                    unscale=GV%H_to_m*US%s_to_T, scalar_pair=.true.)
-    endif
-    if (allocated(visc%kv_bbl_u) .and. allocated(visc%kv_bbl_v)) then
-      call uvchksum("kv_bbl_[uv]", visc%kv_bbl_u, visc%kv_bbl_v, G%HI, &
-                    haloshift=0, unscale=GV%HZ_T_to_m2_s, scalar_pair=.true.)
-    endif
-    if (allocated(visc%bbl_thick_u) .and. allocated(visc%bbl_thick_v)) then
-      call uvchksum("bbl_thick_[uv]", visc%bbl_thick_u, visc%bbl_thick_v, &
-                    G%HI, haloshift=0, unscale=US%Z_to_m, scalar_pair=.true.)
-    endif
-  endif
 end subroutine set_viscous_BBL_TR
 
 !> Determine the normalized open length of each interface, given the edge depths and normalized
