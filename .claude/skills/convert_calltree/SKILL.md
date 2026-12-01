@@ -321,8 +321,12 @@ means, for every Phase 3 target in the tree and in every sibling call tree:
    Fortran container, so lazy allocation of persistent or bridge-crossing data moves to the
    wrapper. Local scratch containers inside the Fortran implementation are fine (e.g. allocated
    once per call and `%rebound` per tile): the C++ side does its own tiling and scratch.
-3. Every `do concurrent` iterates over a `Box_t`, except a loop whose range is clipped by OBC
-   segment data: it runs only with OBC active, which the C++ side aborts on (item 1).
+3. Every `do concurrent` iterates over a `Box_t`, except (a) a loop whose range is clipped by OBC
+   segment data (`OBC%` in the header, or a bound assigned from an `OBC%` expression): it runs
+   only with OBC active, which the C++ side aborts on (item 1); (b) a whole-array fill (user,
+   2026-12-01): its only statement sets an array, indexed by exactly the loop indices, to a literal
+   constant, over the container's data bounds (`X%lb(d):X%ub(d)`) and a vertical `1:n`; the C++
+   side is a `setVal` on the whole array.
 4. Per-point kernels take no `tv`/`VarMix`/`G`/`GV`/`US`.
 5. `Box_t` dummies lead every target's argument list (`array_container_lessons` §7).
 

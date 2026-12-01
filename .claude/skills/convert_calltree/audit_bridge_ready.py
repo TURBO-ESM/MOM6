@@ -34,7 +34,11 @@ Checks, per Phase 3 target:
      checksums, reporting, any --forbid call, %alloc/%free/%rebound of a dummy or a component of one
      (local scratch containers are allowed),
      MOM_error, I/O, G%/GV%/US% references, SZ*_ macros, container %alloc/%free);
-  3. every do concurrent iterates over a Box_t;
+  3. every do concurrent iterates over a Box_t, except (a) a loop clipped by OBC segment data (`OBC%`
+     in its header, or a bound variable assigned from an `OBC%` expression in the target): it runs
+     only with OBC active, which the C++ aborts on; (b) a whole-array fill: its only statement sets
+     an array, indexed by exactly the header's indices, to a literal constant, and every range is a
+     container's data bounds (`X%lb(d):X%ub(d)`) or a vertical `1:n` (`setVal` in C++);
 and, for the per-column primitives:
   4. no tv/VarMix/G/GV/US dummies (OBC pointer allowed);
   5. Box_t dummies lead the argument list (user convention; array_container_lessons §7).
@@ -169,8 +173,9 @@ def is_public(name, text):
 
 
 def sub(name):
-    m = re.search(r'^(?:pure )?subroutine ' + name + r'\(.*?^end subroutine ' + name + r'\s*$',
-                  src, re.M | re.S)
+    m = re.search(r'^(?:(?:pure|elemental|impure|recursive) +)*'
+                  r'(?:subroutine|(?:(?:real|integer|logical|type\s*\(\s*\w+\s*\))(?:\s*\([^)]*\))? +)?function) +'
+                  + name + r'\s*\(.*?^end +(?:subroutine|function) +' + name + r'\s*$', src, re.M | re.S | re.I)
     return m.group(0) if m else None
 
 
@@ -326,6 +331,25 @@ for t in TARGETS:
             bad_body.append('%s%%...%%%s()' % (base, op))
     bad_body = sorted(set(bad_body))
     heads = re.findall(r'do\s+concurrent\s*\(([^\n]*)', code, re.I)
+    # Scalars assigned from OBC segment data: a loop bounded by them is OBC-clipped like `OBC%` itself.
+    obc_vars = {v.lower() for v in re.findall(r'(?<![%\w])(\w+)\s*=(?!=)[^;\n]*OBC%', code)}
+    clines = [l.strip() for x in code.split('\n') for l in x.split(';') if l.strip()]
+
+    def is_fill(h, k):
+        # whole-array fill: the header at clines[k], one `X(idx) = constant` statement, enddo
+        if k + 2 >= len(clines) or not re.match(r'end\s*do\b', clines[k + 2], re.I):
+            return False
+        specs = [r.strip() for r in re.split(r',(?![^()]*\))', header_specs(h)) if r.strip()]
+        idx = [r.split('=')[0].strip().lower() for r in specs]
+        if not all(re.fullmatch(r'\w+\s*=\s*(\w+%lb\(\d\):\w+%ub\(\d\)|1:\w+)', r) for r in specs):
+            return False
+        m = re.fullmatch(r'\w+\s*\(([^()]*)\)\s*=\s*[-+]?(\d+\.?\d*([ed][-+]?\d+)?(_\w+)?|\.(true|false)\.)',
+                         clines[k + 1], re.I)
+        return bool(m) and sorted(a.strip().lower() for a in m.group(1).split(',')) == sorted(idx)
+
+    def obc_clipped(h):
+        bounds = ' '.join(r.split('=', 1)[1] for r in re.split(r',(?![^()]*\))', header_specs(h)) if '=' in r)
+        return 'OBC%' in h or bool(set(re.findall(r'\w+', bounds.lower())) & obc_vars)
     # A loop clipped by OBC segment bounds runs only with OBC active, which the C++ aborts on.
     def header_specs(h):
         # h starts just after `do concurrent (`: keep up to its balanced `)`, dropping whatever
@@ -335,7 +359,10 @@ for t in TARGETS:
             d += {'(': 1, ')': -1}.get(h[q], 0)
             q += 1
         return h[:q - 1]
-    bad_loops = [h[:60] for h in heads if 'OBC%' not in h
+    loops = [(l[re.match(r'do\s+concurrent\s*\(', l, re.I).end():], n) for n, l in enumerate(clines)
+             if re.match(r'do\s+concurrent\s*\(', l, re.I)]
+    assert len(loops) == len(heads), (t, len(loops), len(heads))
+    bad_loops = [h[:60] for h, n in loops if not obc_clipped(h) and not is_fill(h, n)
                  if not all(re.match(r'\s*\w+\s*=\s*\w+%idxS\(\d\):\w+%idxE\(\d\)\s*$', r)
                             for r in re.split(r',(?![^()]*\))', header_specs(h))
                             if '=' in r and ':' in r)]
