@@ -2104,8 +2104,9 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
   type(mech_forcing),      intent(in)    :: forces !< A structure with the driving mechanical forces
   real, dimension(SZI_(G),SZJ_(G)), &
                            intent(in)    :: U_star_2d !< The wind friction velocity in thickness-based units,
-                                                      !! calculated using the Boussinesq reference density or the time-evolving
-                                                      !! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
+                                                      !! calculated using the Boussinesq reference density or the
+                                                      !! time-evolving surface density in non-Boussinesq mode
+                                                      !! [H T-1 ~> m s-1 or kg m-2 s-1]
   type(vertvisc_type),     intent(inout) :: visc !< A structure containing vertical viscosities and
                                                  !! related fields.
   real,                    intent(in)    :: dt   !< Time increment [T ~> s].

@@ -402,11 +402,16 @@ declaration (see the STANDING RULE). Every new dummy gets a new `!<` comment des
 physical meaning (a missing one breaks the Doxygen check). Comments not attached to a dummy stay
 as they are.
 
-**Line limit.** Keep every added or changed line within the file's established width and never
-over 132 characters for code (MOM6 CI, `.testing/trailer.py`). Wrap with `&` or `!!`; never
-shorten a comment, or drop or rename an argument, to fit. The same CI check rejects trailing
-whitespace on any line; removing a statement from a `;`-joined line is the usual way to leave
-some. Every skill's format check covers both (`grep -nE '[[:space:]]+$'` must find nothing).
+**Line limit: 120 characters for every line, comments included.** MOM6 CI runs
+`.testing/trailer.py -e TEOS10 -l 120 src config_src` (`.github/workflows/verify-linux.yml`), which
+rejects any whole line over 120 characters, code or comment (`Line length exceeded`); its separate
+132 limit on the code part before `!` never binds once 120 holds. A doc comment re-aligned under a
+longer `!<`, or a `!!` continuation copied to a deeper indent, is the usual way to break it. Wrap
+with `&` or `!!` (move line breaks only); never shorten a comment, or drop or rename an argument, to
+fit. The same CI check rejects trailing whitespace and tabs on any line; removing a statement from
+a `;`-joined line is the usual way to leave some. Every skill's format check runs the CI script
+itself on each touched file, `.testing/trailer.py -e TEOS10 -l 120 <file>` (exit 0, no output),
+rather than a hand-written length or whitespace grep.
 
 **No commentary about the conversion.** Never add comments such as `! Containers for X` or
 `! Must be nullified`; the diff is mechanism, not narration.
