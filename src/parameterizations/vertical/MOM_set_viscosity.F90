@@ -834,34 +834,30 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
     if (OBC%v_N_OBCs_on_PE) then
       Js_OBC = max(js-1, OBC%Js_v_N_obc) ; Je_OBC = min(je, OBC%Je_v_N_obc)
       is_OBC = max(is-1, OBC%is_v_N_obc) ; ie_OBC = min(ie+1, OBC%ie_v_N_obc)
-      !$OMP parallel do default(shared)
-      do J=Js_OBC,Je_OBC ; do i=is_OBC,ie_OBC
+      do concurrent (J=Js_OBC:Je_OBC, i=is_OBC:ie_OBC)
         if (OBC%segnum_v(i,J) > 0) D_v(i,J) = bathyT(i,j) !  OBC_DIRECTION_N
-      enddo ; enddo
+      enddo
     endif
     if (OBC%v_S_OBCs_on_PE) then
       Js_OBC = max(js-1, OBC%Js_v_S_obc) ; Je_OBC = min(je, OBC%Je_v_S_obc)
       is_OBC = max(is-1, OBC%is_v_S_obc) ; ie_OBC = min(ie+1, OBC%ie_v_S_obc)
-      !$OMP parallel do default(shared)
-      do J=Js_OBC,Je_OBC ; do i=is_OBC,ie_OBC
+      do concurrent (J=Js_OBC:Je_OBC, i=is_OBC:ie_OBC)
         if (OBC%segnum_v(i,J) < 0) D_v(i,J) = bathyT(i,j+1) !  OBC_DIRECTION_S
-      enddo ; enddo
+      enddo
     endif
     if (OBC%u_E_OBCs_on_PE) then
       js_OBC = max(js-1, OBC%js_u_E_obc) ; je_OBC = min(je+1, OBC%je_u_E_obc)
       Is_OBC = max(is-1, OBC%Is_u_E_obc) ; Ie_OBC = min(ie, OBC%Ie_u_E_obc)
-      !$OMP parallel do default(shared)
-      do j=js_OBC,je_OBC ; do I=Is_OBC,Ie_OBC
+      do concurrent (j=js_OBC:je_OBC, I=Is_OBC:Ie_OBC)
         if (OBC%segnum_u(I,j) > 0) D_u(I,j) = bathyT(i,j) !  OBC_DIRECTION_E
-      enddo ; enddo
+      enddo
     endif
     if (OBC%u_W_OBCs_on_PE) then
       js_OBC = max(js-1, OBC%js_u_W_obc) ; je_OBC = min(je+1, OBC%je_u_W_obc)
       Is_OBC = max(is-1, OBC%Is_u_W_obc) ; Ie_OBC = min(ie, OBC%Ie_u_W_obc)
-      !$OMP parallel do default(shared)
-      do j=js_OBC,je_OBC ; do I=Is_OBC,Ie_OBC
+      do concurrent (j=js_OBC:je_OBC, I=Is_OBC:Ie_OBC)
         if (OBC%segnum_u(I,j) < 0) D_u(I,j) = bathyT(i+1,j) !  OBC_DIRECTION_W
-      enddo ; enddo
+      enddo
     endif
 
     do n=1,OBC%number_of_segments
