@@ -10,6 +10,7 @@ use MOM_diag_mediator, only : diag_ctrl, time_type
 use MOM_error_handler, only : MOM_error, MOM_mesg, FATAL, WARNING, is_root_pe
 use MOM_file_parser, only : get_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
+use MOM_grid_containers, only : grid_core_type, grid_core
 use MOM_PressureForce_FV, only : PressureForce_FV_Bouss, PressureForce_FV_nonBouss
 use MOM_PressureForce_FV, only : PressureForce_FV_init
 use MOM_PressureForce_FV, only : PressureForce_FV_CS
@@ -227,7 +228,9 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
   type(SAL_scalar_CS), pointer :: sal_opts  ! The SAL options passed to the kernels
   type(tidal_opts_CS), pointer :: tide_opts ! The tidal options passed to PressureForce_FV_nonBouss
   real :: now ! The relative time compared with the tidal reference [T ~> s]
+  type(grid_core_type), pointer :: Gcore ! Persistent copies of the core ocean grid fields
 
+  Gcore => grid_core(G)
   sal_opts => SAL_off ; tide_opts => tides_off ; now = 0.0
   if (CS%Analytic_FV_PGF) then
     if (associated(CS%PressureForce_FV%SAL_CSp)) sal_opts => CS%PressureForce_FV%SAL_CSp%SAL_scalar_CS
@@ -238,7 +241,8 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
-      call PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
+      call PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, Gcore, &
+                                  CS%PressureForce_FV%PF_vgrid_consts_CS, &
                                   CS%PressureForce_FV%PF_FV_opts_CS, &
                                   sal_opts, CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal_a, &
                                   e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
@@ -251,6 +255,7 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
           now = tidal_forcing_time(CS%PressureForce_FV%Time, US, CS%PressureForce_FV%tides_CSp)
       endif
       call PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
+                                     CS%PressureForce_FV%PF_vgrid_consts_CS, &
                                      CS%PressureForce_FV%PF_FV_opts_CS, &
                                      sal_opts, CS%PressureForce_FV%SAL_CSp, tide_opts, now, &
                                      ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, &
@@ -259,11 +264,13 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
     endif
   else
     if (GV%Boussinesq) then
-      call PressureForce_Mont_Bouss(h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS%PressureForce_Mont%PF_Mont_opts_CS, &
+      call PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+                                    CS%PressureForce_Mont%PF_vgrid_consts_CS, CS%PressureForce_Mont%PF_Mont_opts_CS, &
                                     CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, &
                                     e_sal_a, e_tidal_eq_a, e_tidal_sal_a, pbce_a, eta_a)
     else
-      call PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
+      call PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+                                       CS%PressureForce_Mont%PF_vgrid_consts_CS, G%Domain, US%Z_to_m, &
                                        CS%PressureForce_Mont%PF_Mont_opts_CS, sal_opts, &
                                        CS%PressureForce_Mont%SAL_CSp, &
                                        CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, &

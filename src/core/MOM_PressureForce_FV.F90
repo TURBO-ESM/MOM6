@@ -15,6 +15,7 @@ use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
 use MOM_error_handler, only : MOM_error, FATAL, WARNING, is_root_pe
 use MOM_file_parser, only : get_param, log_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
+use MOM_grid_containers, only : grid_core_type
 use MOM_PressureForce_Mont, only : set_pbce_Bouss, set_pbce_nonBouss
 use MOM_PressureForce_Mont, only : PF_vgrid_consts_CS, PF_vgrid_consts_build
 use MOM_self_attr_load, only : calc_SAL, SAL_CS, SAL_scalar_CS
@@ -282,9 +283,10 @@ end subroutine record_PF_FV_opts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, sal_opts, SAL_CSp, tide_opts, &
-                                     now, ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
-                                     e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, vgrid, CS, sal_opts, SAL_CSp, &
+                                     tide_opts, now, ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, &
+                                     e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, &
+                                     S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -292,6 +294,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
+  type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness [H ~> kg m-2]
   type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables
   type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration [L T-2 ~> m s-2]
@@ -1110,7 +1113,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
 
   if (pbce_a%associated()) then
     call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
-    call set_pbce_nonBouss(p_a, tv_use, G, GV, US, CS%GFS_scale, pbce_a)
+    call set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a)
     call p_a%free()
   endif
 
@@ -1173,10 +1176,10 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, sal_opts, SAL_CSp, ALE_CSp, ADp, &
-                                  p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, &
-                                  MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, &
-                                  S_t_a, S_b_a, pbce_a, eta_a)
+subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, Gcore, vgrid, CS, sal_opts, SAL_CSp, &
+                                  ALE_CSp, ADp, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
+                                  e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, &
+                                  T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -1184,6 +1187,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
   type(ocean_grid_type),                      intent(in)  :: G   !< Ocean grid structure
   type(verticalGrid_type),                    intent(in)  :: GV  !< Vertical grid structure
   type(unit_scale_type),                      intent(in)  :: US  !< A dimensional unit scaling type
+  type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
+  type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness [H ~> m]
   type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables
   type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration [L T-2 ~> m s-2]
@@ -2248,7 +2253,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
 
   if (pbce_a%associated()) then
     call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
-    call set_pbce_Bouss(e_a, tv_use, G, GV, US, rho0_set_pbce, CS%GFS_scale, pbce_a, nkblock=nkblock)
+    call set_pbce_Bouss(bxH0, bxQ0, e_a, tv_use, Gcore, vgrid, rho0_set_pbce, CS%GFS_scale, pbce_a, &
+                        nkblock=nkblock)
     call e_a%free()
   endif
 
