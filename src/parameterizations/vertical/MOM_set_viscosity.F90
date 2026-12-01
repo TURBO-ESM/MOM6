@@ -37,6 +37,8 @@ use MOM_safe_alloc,    only : safe_alloc_ptr, safe_alloc_alloc
 use MOM_unit_scaling,  only : unit_scale_type
 use MOM_variables,     only : thermo_var_ptrs, vertvisc_type, porous_barrier_type
 use MOM_verticalGrid,  only : verticalGrid_type, get_thickness_units
+use array_mod,         only : RealArray_t, RealArray_C
+use turbotmp_helperF,  only : io_recorder
 
 implicit none ; private
 
@@ -147,6 +149,23 @@ type, public :: set_visc_CS ; private
   integer :: id_nkml_visc_u = -1, id_nkml_visc_v = -1
   !>@}
 end type set_visc_CS
+
+!> A container-based shadow of the mech_forcing fields used within the set_viscous_ML call tree,
+!! so that they can be bridge-ready without converting the shared mech_forcing type itself.
+type :: set_visc_forces_type
+  type(RealArray_t) :: taux_a !< zonal wind stress [R L Z T-2 ~> Pa]
+  type(RealArray_t) :: tauy_a !< meridional wind stress [R L Z T-2 ~> Pa]
+contains
+  procedure :: build_from => set_visc_forces_build_from !< Copy in the associated fields
+  procedure :: free       => set_visc_forces_free       !< Free every allocated field
+end type set_visc_forces_type
+
+!> bind(C) mirror of set_visc_forces_type, one RealArray_C per container (same order as
+!! set_visc_forces_type itself).
+type, bind(C) :: set_visc_forces_C
+  type(RealArray_C) :: taux !< zonal wind stress [R L Z T-2 ~> Pa]
+  type(RealArray_C) :: tauy !< meridional wind stress [R L Z T-2 ~> Pa]
+end type set_visc_forces_C
 
 contains
 
@@ -2054,6 +2073,7 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   real :: U_star_2d(SZI_(G),SZJ_(G)) ! The wind friction velocity in thickness-based units,
                 ! calculated using the Boussinesq reference density or the time-evolving
                 ! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
+  type(set_visc_forces_type) :: forces_a ! Copies of the mech_forcing fields used by set_viscous_ML_TR
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
          "Module must be initialized before it is used.")
@@ -2072,7 +2092,9 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   ! Extract the friction velocity from the forcing type.
   call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
 
-  call set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US, CS)
+  call forces_a%build_from(forces)
+  call set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, US, CS)
+  call forces_a%free()
   if (associated(forces%frac_shelf_u)) &
     call set_viscous_ML_shelf(u, v, h, tv, forces, visc, G, GV, US, CS)
 
@@ -2088,7 +2110,7 @@ end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US, CS)
+subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, US, CS)
   type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
@@ -2101,7 +2123,7 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
   type(thermo_var_ptrs),   intent(in)    :: tv   !< A structure containing pointers to any available
                                                  !! thermodynamic fields. Absent fields have
                                                  !! NULL pointers.
-  type(mech_forcing),      intent(in)    :: forces !< A structure with the driving mechanical forces
+  type(set_visc_forces_type), intent(in) :: forces_a !< A structure with the driving mechanical forces
   real, dimension(SZI_(G),SZJ_(G)), &
                            intent(in)    :: U_star_2d !< The wind friction velocity in thickness-based units,
                                                       !! calculated using the Boussinesq reference density or the
@@ -2173,6 +2195,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
   logical :: nonBous_ML  ! If true, use the non-Boussinesq form of some energy and
                          ! stratification calculations.
   integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb, nkml
+  real, dimension(:,:), contiguous, pointer :: taux, tauy ! The zonal and meridional wind stresses
+                                                          ! [R L Z T-2 ~> Pa]
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
@@ -2185,7 +2209,13 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
   h_tiny = 2.0*GV%Angstrom_H + h_neglect
   g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
 
-  !$OMP parallel do default(private) shared(u,v,h,tv,forces,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  nullify(taux, tauy)
+  if (CS%dynamic_viscous_ML) then
+    call forces_a%taux_a%view(taux)
+    call forces_a%tauy_a%view(tauy)
+  endif
+
+  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
   !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d)
   do j=js,je  ! u-point loop
@@ -2199,9 +2229,9 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
           do_i(I) = .true. ; do_any = .true.
           k_massive(I) = nkml
           Thtot(I) = 0.0 ; Shtot(I) = 0.0 ; Rhtot(i) = 0.0
-          uhtot(I) = dt_Rho0 * forces%taux(I,j)
-          vhtot(I) = 0.25 * dt_Rho0 * ((forces%tauy(i,J) + forces%tauy(i+1,J-1)) + &
-                                       (forces%tauy(i,J-1) + forces%tauy(i+1,J)))
+          uhtot(I) = dt_Rho0 * taux(I,j)
+          vhtot(I) = 0.25 * dt_Rho0 * ((tauy(i,J) + tauy(i+1,J-1)) + &
+                                       (tauy(i,J-1) + tauy(i+1,J)))
 
           if (CS%omega_frac >= 1.0) then ; absf = 2.0*CS%omega ; else
             absf = 0.5*(abs(G%CoriolisBu(I,J)) + abs(G%CoriolisBu(I,J-1)))
@@ -2298,7 +2328,7 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
 
   enddo ! j-loop at u-points
 
-  !$OMP parallel do default(private) shared(u,v,h,tv,forces,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
   !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d)
   do J=Jsq,Jeq  ! v-point loop
@@ -2312,9 +2342,9 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces, U_star_2d, visc, dt, G, GV, US
           do_i(i) = .true. ; do_any = .true.
           k_massive(i) = nkml
           Thtot(i) = 0.0 ; Shtot(i) = 0.0 ; Rhtot(i) = 0.0
-          vhtot(i) = dt_Rho0 * forces%tauy(i,J)
-          uhtot(i) = 0.25 * dt_Rho0 * ((forces%taux(I,j) + forces%taux(I-1,j+1)) + &
-                                       (forces%taux(I-1,j) + forces%taux(I,j+1)))
+          vhtot(i) = dt_Rho0 * tauy(i,J)
+          uhtot(i) = 0.25 * dt_Rho0 * ((taux(I,j) + taux(I-1,j+1)) + &
+                                       (taux(I-1,j) + taux(I,j+1)))
 
           if (CS%omega_frac >= 1.0) then ; absf = 2.0*CS%omega ; else
             absf = 0.5*(abs(G%CoriolisBu(I-1,J)) + abs(G%CoriolisBu(I,J)))
@@ -3546,6 +3576,61 @@ subroutine set_visc_end(visc, CS)
   if (allocated(visc%kv_tbl_shelf_u)) deallocate(visc%kv_tbl_shelf_u)
   if (allocated(visc%kv_tbl_shelf_v)) deallocate(visc%kv_tbl_shelf_v)
 end subroutine set_visc_end
+
+!> Allocates a container for, and copies in, the wind stresses of a mech_forcing type used by the
+!! set_viscous_ML call tree, if they are associated.
+subroutine set_visc_forces_build_from(this, forces)
+  class(set_visc_forces_type), intent(inout) :: this   !< Copies of the mech_forcing fields used by
+                                                       !! the set_viscous_ML call tree
+  type(mech_forcing),          intent(in)    :: forces !< A structure with the driving mechanical forces
+
+  if (associated(forces%taux)) then
+    call this%taux_a%alloc(lb=LBOUND(forces%taux), ub=UBOUND(forces%taux), source=forces%taux)
+    call this%tauy_a%alloc(lb=LBOUND(forces%tauy), ub=UBOUND(forces%tauy), source=forces%tauy)
+  endif
+end subroutine set_visc_forces_build_from
+
+!> Frees the containers of the mech_forcing fields used by the set_viscous_ML call tree.
+subroutine set_visc_forces_free(this)
+  class(set_visc_forces_type), intent(inout) :: this !< Copies of the mech_forcing fields used by
+                                                     !! the set_viscous_ML call tree
+
+  call this%taux_a%free() ; call this%tauy_a%free()
+end subroutine set_visc_forces_free
+
+!> Converts a set_visc_forces_type to its bind(C) mirror.
+#ifdef _TIM
+function set_visc_forces_to_c(forces_a) result(cdesc)
+  type(set_visc_forces_type), target, intent(in) :: forces_a !< Copies of the mech_forcing fields used
+                                                             !! by the set_viscous_ML call tree
+  type(set_visc_forces_C) :: cdesc !< bind(C) mirror of forces_a
+  cdesc%taux = forces_a%taux_a%to_c()
+  cdesc%tauy = forces_a%tauy_a%to_c()
+end function set_visc_forces_to_c
+#endif
+
+!> Records which arrays in a set_visc_forces_type are allocated (with an empty suffix), or the
+!! values of the allocated ones (with a non-empty suffix), in a capture file.
+subroutine record_set_visc_forces(rec, prefix, forces_a, suffix)
+  type(io_recorder),          intent(inout) :: rec      !< The capture file being written
+  character(len=*),           intent(in)    :: prefix   !< The start of each record name
+  type(set_visc_forces_type), intent(in)    :: forces_a !< Copies of the mech_forcing fields used by
+                                                        !! the set_viscous_ML call tree
+  character(len=*),           intent(in)    :: suffix   !< The end of each value record name,
+                                                        !! or empty to record which arrays
+                                                        !! are allocated
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_taux_allocated", forces_a%taux_a%associated())
+  elseif (forces_a%taux_a%associated()) then
+    call rec%add(prefix//"_taux"//suffix, forces_a%taux_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_tauy_allocated", forces_a%tauy_a%associated())
+  elseif (forces_a%tauy_a%associated()) then
+    call rec%add(prefix//"_tauy"//suffix, forces_a%tauy_a)
+  endif
+end subroutine record_set_visc_forces
 
 !> \namespace mom_set_visc
 !!
