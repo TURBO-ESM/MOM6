@@ -56,6 +56,23 @@ public remap_vertvisc_aux_vars
 ! their mks counterparts with notation like "a velocity [Z T-1 ~> m s-1]".  If the units
 ! vary with the Boussinesq approximation, the Boussinesq variant is given first.
 
+!> Persistent container copies of the init-time constant arrays read by the set_viscous_BBL and
+!! set_viscous_ML call trees, built once at the end of set_visc_init.
+type :: set_visc_consts_CS
+  type(RealArray_t) :: cdrag_u !< The spatially varying quadratic drag coefficient [nondim]
+  type(RealArray_t) :: cdrag_v !< The spatially varying quadratic drag coefficient [nondim]
+  type(RealArray_t) :: tideamp !< RMS tidal amplitude at h points [Z T-1 ~> m s-1]
+  type(RealArray_t) :: Rlay    !< The target coordinate value (potential density) in each layer [R ~> kg m-3].
+end type set_visc_consts_CS
+
+!> bind(C) mirror of set_visc_consts_CS, field-for-field, same order.
+type, bind(C) :: set_visc_consts_CS_C
+  type(RealArray_C) :: cdrag_u !< The spatially varying quadratic drag coefficient [nondim]
+  type(RealArray_C) :: cdrag_v !< The spatially varying quadratic drag coefficient [nondim]
+  type(RealArray_C) :: tideamp !< RMS tidal amplitude at h points [Z T-1 ~> m s-1]
+  type(RealArray_C) :: Rlay    !< The target coordinate value (potential density) in each layer [R ~> kg m-3].
+end type set_visc_consts_CS_C
+
 !> Control structure for MOM_set_visc
 type, public :: set_visc_CS ; private
   logical :: initialized = .false. !< True if this control structure has been initialized.
@@ -142,6 +159,8 @@ type, public :: set_visc_CS ; private
   real, allocatable, dimension(:,:) :: cdrag_u !< The spatially varying quadratic drag coefficient [nondim]
   real, allocatable, dimension(:,:) :: cdrag_v !< The spatially varying quadratic drag coefficient [nondim]
   real, allocatable, dimension(:,:) :: tideamp !< RMS tidal amplitude at h points [Z T-1 ~> m s-1]
+  type(set_visc_consts_CS) :: set_visc_consts_CS !< Persistent container copies of cdrag_u, cdrag_v,
+                                                 !! tideamp and GV%Rlay
   ! Diagnostic arrays
   real, allocatable, dimension(:,:) :: bbl_u !< BBL mean U current [L T-1 ~> m s-1]
   real, allocatable, dimension(:,:) :: bbl_v !< BBL mean V current [L T-1 ~> m s-1]
@@ -3645,6 +3664,14 @@ subroutine set_visc_init(Time, G, GV, US, param_file, diag, visc, CS, restart_CS
   call register_restart_field_as_obsolete('Kd_turb','Kd_shear', restart_CS)
   call register_restart_field_as_obsolete('Kv_turb','Kv_shear', restart_CS)
 
+  if (allocated(CS%cdrag_u)) &
+    call CS%set_visc_consts_CS%cdrag_u%alloc(lb=LBOUND(CS%cdrag_u), ub=UBOUND(CS%cdrag_u), source=CS%cdrag_u)
+  if (allocated(CS%cdrag_v)) &
+    call CS%set_visc_consts_CS%cdrag_v%alloc(lb=LBOUND(CS%cdrag_v), ub=UBOUND(CS%cdrag_v), source=CS%cdrag_v)
+  if (allocated(CS%tideamp)) &
+    call CS%set_visc_consts_CS%tideamp%alloc(lb=LBOUND(CS%tideamp), ub=UBOUND(CS%tideamp), source=CS%tideamp)
+  call CS%set_visc_consts_CS%Rlay%alloc(lb=LBOUND(GV%Rlay), ub=UBOUND(GV%Rlay), source=GV%Rlay)
+
 end subroutine set_visc_init
 
 !> This subroutine dellocates any memory in the set_visc control structure.
@@ -3694,6 +3721,8 @@ subroutine set_visc_end(visc, CS)
   if (allocated(visc%tbl_thick_shelf_v)) deallocate(visc%tbl_thick_shelf_v)
   if (allocated(visc%kv_tbl_shelf_u)) deallocate(visc%kv_tbl_shelf_u)
   if (allocated(visc%kv_tbl_shelf_v)) deallocate(visc%kv_tbl_shelf_v)
+  call CS%set_visc_consts_CS%cdrag_u%free() ; call CS%set_visc_consts_CS%cdrag_v%free()
+  call CS%set_visc_consts_CS%tideamp%free() ; call CS%set_visc_consts_CS%Rlay%free()
 end subroutine set_visc_end
 
 !> Allocates a container for, and copies in, the wind stresses of a mech_forcing type used by the
@@ -3968,6 +3997,52 @@ subroutine record_set_visc_tv(rec, prefix, tv_a, suffix)
     if (associated(tv_a%eqn_of_state)) call record_EOS(rec, prefix//"_eqn_of_state", tv_a%eqn_of_state)
   endif
 end subroutine record_set_visc_tv
+
+!> Converts a set_visc_consts_CS to its bind(C) mirror.
+#ifdef _TIM
+function set_visc_consts_CS_to_c(consts) result(cdesc)
+  type(set_visc_consts_CS), target, intent(in) :: consts !< Persistent container copies of the init-time
+                                                         !! constant arrays
+  type(set_visc_consts_CS_C) :: cdesc !< bind(C) mirror of consts
+  cdesc%cdrag_u = consts%cdrag_u%to_c()
+  cdesc%cdrag_v = consts%cdrag_v%to_c()
+  cdesc%tideamp = consts%tideamp%to_c()
+  cdesc%Rlay = consts%Rlay%to_c()
+end function set_visc_consts_CS_to_c
+#endif
+
+!> Records which arrays in a set_visc_consts_CS are allocated (with an empty suffix), or the
+!! values of the allocated ones (with a non-empty suffix), in a capture file.
+subroutine record_set_visc_consts_CS(rec, prefix, consts, suffix)
+  type(io_recorder),        intent(inout) :: rec    !< The capture file being written
+  character(len=*),         intent(in)    :: prefix !< The start of each record name
+  type(set_visc_consts_CS), intent(in)    :: consts !< Persistent container copies of the init-time
+                                                    !! constant arrays
+  character(len=*),         intent(in)    :: suffix !< The end of each value record name,
+                                                    !! or empty to record which arrays
+                                                    !! are allocated
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_cdrag_u_allocated", consts%cdrag_u%associated())
+  elseif (consts%cdrag_u%associated()) then
+    call rec%add(prefix//"_cdrag_u"//suffix, consts%cdrag_u)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_cdrag_v_allocated", consts%cdrag_v%associated())
+  elseif (consts%cdrag_v%associated()) then
+    call rec%add(prefix//"_cdrag_v"//suffix, consts%cdrag_v)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_tideamp_allocated", consts%tideamp%associated())
+  elseif (consts%tideamp%associated()) then
+    call rec%add(prefix//"_tideamp"//suffix, consts%tideamp)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_Rlay_allocated", consts%Rlay%associated())
+  elseif (consts%Rlay%associated()) then
+    call rec%add(prefix//"_Rlay"//suffix, consts%Rlay)
+  endif
+end subroutine record_set_visc_consts_CS
 
 !> \namespace mom_set_visc
 !!
