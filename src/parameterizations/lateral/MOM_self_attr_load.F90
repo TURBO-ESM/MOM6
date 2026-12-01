@@ -6,7 +6,7 @@
 module MOM_self_attr_load
 
 use MOM_cpu_clock,           only : cpu_clock_id, cpu_clock_begin, cpu_clock_end, CLOCK_MODULE
-use MOM_domains,             only : pass_var
+use MOM_domains,             only : pass_var, MOM_domain_type
 use MOM_error_handler,       only : MOM_error, FATAL, WARNING
 use MOM_file_parser,         only : get_param, log_param, log_version, param_file_type
 use MOM_grid,                only : ocean_grid_type
@@ -23,6 +23,7 @@ use MOM_unit_scaling,        only : unit_scale_type
 use MOM_variables,           only : thermo_var_ptrs
 use MOM_verticalGrid,        only : verticalGrid_type
 use array_mod,               only : RealArray_t, RealArray_C
+use box_mod,                 only : Box_t
 use iso_c_binding,           only : c_bool, c_double
 use turbotmp_helperF,        only : io_recorder
 
@@ -99,41 +100,84 @@ contains
 !! The input field can be either SSH [Z ~> m] or total bottom pressure [R L2 T-2 ~> Pa].  If total bottom pressure is
 !! used, bottom pressure anomaly is first calculated by subtracting a reference bottom pressure from an input file.
 !! The output field is expressed as geopotential height anomaly, and therefore has the unit of [Z ~> m].
-subroutine calc_SAL(eta, eta_sal, G, CS, tmp_scale)
-  type(ocean_grid_type), intent(in) :: G  !< The ocean's grid structure.
-  real, dimension(SZI_(G),SZJ_(G)), intent(in)  :: eta     !< The sea surface height anomaly from
+subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scale)
+  type(Box_t),         intent(in)    :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
+                                             !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(RealArray_t),   intent(in)    :: eta_a     !< The sea surface height anomaly from
               !! a time-mean geoid or total bottom pressure [Z ~> m] or [R L2 T-2 ~> Pa].
-  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: eta_sal !< The geopotential height anomaly from
+  type(RealArray_t),   intent(inout) :: eta_sal_a !< The geopotential height anomaly from
               !! self-attraction and loading [Z ~> m].
-  type(SAL_CS), intent(inout) :: CS !< The control structure returned by a previous call to SAL_init.
+  type(SAL_scalar_CS), intent(in)    :: sal_opts !< The options and reference bottom pressure read
+                                                 !! outside the spherical harmonics branch
+  type(SAL_CS),        pointer, intent(in) :: CS !< The control structure returned by a previous call to SAL_init.
+  type(MOM_domain_type), pointer, intent(in) :: Domain !< The ocean model domain, used for the halo update
+                                                       !! in the spherical harmonics branch
   real, optional, intent(in)  :: tmp_scale !< A rescaling factor to temporarily convert eta
               !! to MKS units in reproducing sumes [m Z-1 ~> 1]
 
   ! Local variables
-  real, dimension(SZI_(G),SZJ_(G)) :: bpa ! SSH or bottom pressure anomaly [Z ~> m] or [R L2 T-2 ~> Pa]
-  integer :: n, m, l
+  real, dimension(eta_a%lb(1):eta_a%ub(1),eta_a%lb(2):eta_a%ub(2)) :: &
+    bpa ! SSH or bottom pressure anomaly [Z ~> m] or [R L2 T-2 ~> Pa]
+  type(RealArray_t) :: bpa_a ! A copy of bpa passed to calc_SAL_sht [Z ~> m] or [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: eta ! eta_a viewed as an array [Z ~> m] or [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: eta_sal ! eta_sal_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: pbot_ref ! sal_opts%pbot_ref viewed as an array [R L2 T-2 ~> Pa]
   integer :: Isq, Ieq, Jsq, Jeq
   integer :: i, j
 
   call cpu_clock_begin(id_clock_SAL)
 
-  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  call eta_a%view(eta) ; call eta_sal_a%view(eta_sal)
+  nullify(pbot_ref)
+  if (sal_opts%pbot_ref%associated()) call sal_opts%pbot_ref%view(pbot_ref)
+  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
-  if (CS%SAL_scalar_CS%use_bpa) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-    bpa(i,j) = eta(i,j) - CS%pbot_ref(i,j)
+  if (sal_opts%use_bpa) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    bpa(i,j) = eta(i,j) - pbot_ref(i,j)
   enddo ; enddo ; else ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
     bpa(i,j) = eta(i,j)
   enddo ; enddo ; endif
 
   ! use the scalar approximation and/or iterative tidal SAL
-  if (CS%SAL_scalar_CS%use_sal_scalar .or. CS%SAL_scalar_CS%use_tidal_sal_prev) then
+  if (sal_opts%use_sal_scalar .or. sal_opts%use_tidal_sal_prev) then
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      eta_sal(i,j) = CS%SAL_scalar_CS%linear_scaling * bpa(i,j)
+      eta_sal(i,j) = sal_opts%linear_scaling * bpa(i,j)
     enddo ; enddo
 
   ! use the spherical harmonics method
-  elseif (CS%SAL_scalar_CS%use_sal_sht) then
-    call spherical_harmonics_forward(G, CS%sht, bpa, CS%Snm_Re, CS%Snm_Im, CS%sal_sht_Nd, tmp_scale=tmp_scale)
+  elseif (sal_opts%use_sal_sht) then
+    call bpa_a%alloc(lb=LBOUND(bpa), ub=UBOUND(bpa), source=bpa)
+    call calc_SAL_sht(bxH0, bpa_a, eta_sal_a, CS, Domain, tmp_scale=tmp_scale)
+    call bpa_a%free()
+
+  else
+    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      eta_sal(i,j) = 0.0
+    enddo ; enddo
+  endif
+
+  call cpu_clock_end(id_clock_SAL)
+end subroutine calc_SAL
+
+!> Calculates the self-attraction and loading geopotential height anomaly with online spherical
+!! harmonic transforms, including the halo update: the part of calc_SAL that stays in Fortran.
+subroutine calc_SAL_sht(bxH0, bpa_a, eta_sal_a, CS, Domain, tmp_scale)
+  type(Box_t),           intent(in)    :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(RealArray_t),     intent(in)    :: bpa_a !< SSH or bottom pressure anomaly [Z ~> m] or [R L2 T-2 ~> Pa]
+  type(RealArray_t),     intent(inout) :: eta_sal_a !< The geopotential height anomaly from
+              !! self-attraction and loading [Z ~> m].
+  type(SAL_CS),          intent(inout) :: CS !< The control structure returned by a previous call to SAL_init.
+  type(MOM_domain_type), pointer, intent(in) :: Domain !< The ocean model domain, used for the halo update
+  real, optional, intent(in)  :: tmp_scale !< A rescaling factor to temporarily convert eta
+              !! to MKS units in reproducing sumes [m Z-1 ~> 1]
+
+  ! Local variables
+  real, dimension(:,:), contiguous, pointer :: eta_sal ! eta_sal_a viewed as an array [Z ~> m]
+  integer :: n, m, l
+
+  call eta_sal_a%view(eta_sal)
+    call spherical_harmonics_forward(bxH0, CS%sht, bpa_a, CS%Snm_Re, CS%Snm_Im, CS%sal_sht_Nd, tmp_scale=tmp_scale)
 
     ! Multiply scaling factors to each mode
     do m = 0,CS%sal_sht_Nd
@@ -144,18 +188,10 @@ subroutine calc_SAL(eta, eta_sal, G, CS, tmp_scale)
       enddo
     enddo
 
-    call spherical_harmonics_inverse(G, CS%sht, CS%Snm_Re, CS%Snm_Im, eta_sal, CS%sal_sht_Nd)
+    call spherical_harmonics_inverse(bxH0, CS%sht, CS%Snm_Re, CS%Snm_Im, eta_sal_a, CS%sal_sht_Nd)
     ! Halo was not calculated in spherical harmonic transforms.
-    call pass_var(eta_sal, G%domain)
-
-  else
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      eta_sal(i,j) = 0.0
-    enddo ; enddo
-  endif
-
-  call cpu_clock_end(id_clock_SAL)
-end subroutine calc_SAL
+    call pass_var(eta_sal, Domain)
+end subroutine calc_SAL_sht
 
 !>   This subroutine returns eta_prop member of SAL_CS type, which is the non-dimensional partial
 !! derivative of the local geopotential height with the input sea surface height due to the scalar

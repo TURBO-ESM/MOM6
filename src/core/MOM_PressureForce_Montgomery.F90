@@ -153,6 +153,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, G
   type(RealArray_t),                          intent(inout) :: eta_a !< The total column mass used to calculate
                                                                  !! PFu and PFv [H ~> kg m-2].
   ! Local variables
+  type(RealArray_t) :: SSH_a ! Copies of the arrays passed to calc_SAL
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
     M, &          ! The Montgomery potential, M = (p/rho + gz)  [L2 T-2 ~> m2 s-2].
     alpha_star, & ! Compression adjusted specific volume [R-1 ~> m3 kg-1].
@@ -308,7 +309,9 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, G
       enddo ; enddo ; enddo
     endif
 
-    call calc_SAL(SSH, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
+    call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
+    call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+    call SSH_a%free()
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       geopot_bot(i,j) = geopot_bot(i,j) - GV%g_Earth*e_sal(i,j)
@@ -751,7 +754,11 @@ end subroutine PressureForce_Mont_Bouss
 !> The Fortran-only work the Montgomery forms need done before them: checks that the module is
 !! initialized and that the equation of state is supported, the self-attraction and loading
 !! geopotential anomaly (PressureForce_Mont_Bouss only), and the tidal geopotential anomalies.
-subroutine PressureForce_Mont_pre(h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
+subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
+  type(Box_t),                               intent(in)    :: bxH0 !< The h-point box of the whole column,
+                                                                   !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                               intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
+                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure.
   type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure.
   type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
@@ -767,6 +774,7 @@ subroutine PressureForce_Mont_pre(h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide
     e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
                 !! specific to tides, in depth units [Z ~> m].
   ! Local variables
+  type(RealArray_t) :: SSH_a, e_sal_a ! Copies of the arrays passed to calc_SAL
   real :: SSH(SZI_(G),SZJ_(G)) ! The sea surface height anomaly, in depth units [Z ~> m].
   logical :: use_EOS         ! If true, density is calculated from T & S using
                              ! an equation of state.
@@ -801,7 +809,12 @@ subroutine PressureForce_Mont_pre(h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide
           SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
         enddo ; enddo
       enddo
-      call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
+      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
+      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
+                    tmp_scale=US%Z_to_m)
+      call e_sal_a%copy2F(e_sal)
+      call SSH_a%free() ; call e_sal_a%free()
     endif
   else
     if (use_EOS) then

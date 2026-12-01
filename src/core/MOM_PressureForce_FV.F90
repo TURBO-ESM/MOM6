@@ -335,6 +335,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
   type(RealArray_t),                          intent(inout) :: eta_a      !< The total column mass used to
                                                            !! calculate PFu and PFv [H ~> kg m-2].
   ! Local variables
+  type(RealArray_t) :: SSH_a, pbot_a, e_sal_a ! Copies of the arrays passed to calc_SAL
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: p ! Interface pressure [R L2 T-2 ~> Pa].
   real, dimension(:,:,:), pointer :: &
     T_tmp, &    ! Temporary array of temperatures where layers that are lighter
@@ -651,7 +652,11 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = p(i,j,nz+1)
       enddo ; enddo
-      call calc_SAL(pbot, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
+      call pbot_a%alloc(lb=LBOUND(pbot), ub=UBOUND(pbot), source=pbot)
+      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
+      call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call e_sal_a%copy2F(e_sal)
+      call pbot_a%free() ; call e_sal_a%free()
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -659,7 +664,11 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
-      call calc_SAL(SSH, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
+      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
+      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
+      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call e_sal_a%copy2F(e_sal)
+      call SSH_a%free() ; call e_sal_a%free()
     endif
 
     ! This gives new answers after the change of separating SAL from tidal forcing module.
@@ -1223,6 +1232,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
                                                          !! calculate PFu and PFv [H ~> m], with any
                                                          !! tidal contributions.
   ! Local variables
+  type(RealArray_t) :: SSH_a, pbot_a ! Copies of the arrays passed to calc_SAL
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: e ! Interface height in depth units [Z ~> m].
   real, dimension(SZI_(G),SZJ_(G))  :: &
     Z_0p, &       ! The height at which the pressure used in the equation of state is 0 [Z ~> m]
@@ -1665,7 +1675,9 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = pa(i,j,nz+1) - GxRho_ref * (e(i,j,nz+1) - G%Z_ref)
       enddo ; enddo
-      call calc_SAL(pbot, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
+      call pbot_a%alloc(lb=LBOUND(pbot), ub=UBOUND(pbot), source=pbot)
+      call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call pbot_a%free()
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -1673,7 +1685,9 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
-      call calc_SAL(SSH, e_sal, G, SAL_CSp, tmp_scale=US%Z_to_m)
+      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
+      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call SSH_a%free()
     endif
     if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
       !$OMP parallel do default(shared)
@@ -2373,8 +2387,12 @@ end subroutine PressureForce_FV_Bouss
 !! module is initialized and that the configuration is supported, and the tidal geopotential
 !! anomalies.  Both need the top and bottom edge values of the ALE reconstructions of temperature
 !! and salinity.
-subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq, e_tidal_sal, &
+subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq, e_tidal_sal, &
                                 e_sal_and_tide, T_t, T_b, S_t, S_b)
+  type(Box_t),                               intent(in)    :: bxH0 !< The h-point box of the whole column,
+                                                                   !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                               intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
+                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure
   type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure
   type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
@@ -2405,6 +2423,7 @@ subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq
     T_b            !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
   ! Local variables
+  type(RealArray_t) :: SSH_a, e_sal_a ! Copies of the arrays passed to calc_SAL
   real, dimension(SZI_(G),SZJ_(G))  :: &
     SSH         ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
@@ -2435,7 +2454,12 @@ subroutine PressureForce_FV_pre(h, tv, G, GV, US, CS, ALE_CSp, e_sal, e_tidal_eq
           SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
         enddo ; enddo
       enddo
-      call calc_SAL(SSH, e_sal, G, CS%SAL_CSp, tmp_scale=US%Z_to_m)
+      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
+      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
+      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
+                    tmp_scale=US%Z_to_m)
+      call e_sal_a%copy2F(e_sal)
+      call SSH_a%free() ; call e_sal_a%free()
     endif
 
     ! Calculate and add tidal geopotential anomaly to interface height (old answers)

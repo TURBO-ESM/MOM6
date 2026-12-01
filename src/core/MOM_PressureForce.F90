@@ -100,11 +100,14 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   type(Box_t) :: bxH0  ! The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
 
+  call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
+  call bxH0%set(idxS=[G%isc,G%jsc,1], idxE=[G%iec,G%jec,GV%ke])
+  call bxQ0%set(idxS=[G%IscB,G%JscB,1], idxE=[G%IecB,G%JecB,GV%ke])
   if (CS%Analytic_FV_PGF) then
-    call PressureForce_FV_pre(h, tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_sal, e_tidal_eq, e_tidal_sal, &
-                              e_sal_and_tide, T_t, T_b, S_t, S_b)
+    call PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_sal, e_tidal_eq, &
+                              e_tidal_sal, e_sal_and_tide, T_t, T_b, S_t, S_b)
   else
-    call PressureForce_Mont_pre(h, tv, G, GV, US, CS%PressureForce_Mont, e_sal, e_tidal_eq, e_tidal_sal)
+    call PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS%PressureForce_Mont, e_sal, e_tidal_eq, e_tidal_sal)
   endif
 
   call tv_a%build_from(tv)
@@ -128,9 +131,6 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   call T_b_a%alloc(lb=LBOUND(T_b), ub=UBOUND(T_b), source=T_b)
   call S_t_a%alloc(lb=LBOUND(S_t), ub=UBOUND(S_t), source=S_t)
   call S_b_a%alloc(lb=LBOUND(S_b), ub=UBOUND(S_b), source=S_b)
-  call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
-  call bxH0%set(idxS=[G%isc,G%jsc,1], idxE=[G%iec,G%jec,GV%ke])
-  call bxQ0%set(idxS=[G%IscB,G%JscB,1], idxE=[G%IecB,G%JecB,GV%ke])
   call PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, ADp, p_atm_a, e_sal_a, &
                         e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, &
                         p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)

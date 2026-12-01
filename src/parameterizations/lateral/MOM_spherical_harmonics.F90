@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 !> Laplace's spherical harmonic transforms (SHT)
 module MOM_spherical_harmonics
@@ -11,6 +12,8 @@ use MOM_cpu_clock,     only : cpu_clock_id, cpu_clock_begin, cpu_clock_end, &
 use MOM_error_handler, only : MOM_error, FATAL
 use MOM_file_parser,   only : get_param, log_version, param_file_type
 use MOM_grid,          only : ocean_grid_type
+use box_mod,           only : Box_t
+use array_mod,         only : RealArray_t
 
 implicit none ; private
 
@@ -44,11 +47,10 @@ integer :: id_clock_sht_global_sum=-1  !< CPU clock for global summation in forw
 contains
 
 !> Calculates forward spherical harmonics transforms
-subroutine spherical_harmonics_forward(G, CS, var, Snm_Re, Snm_Im, Nd, tmp_scale)
-  type(ocean_grid_type), intent(in)    :: G            !< The ocean's grid structure.
+subroutine spherical_harmonics_forward(bxH0, CS, var_a, Snm_Re, Snm_Im, Nd, tmp_scale)
+  type(Box_t),           intent(in)    :: bxH0         !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(sht_CS),          intent(inout) :: CS           !< Control structure for SHT
-  real, dimension(SZI_(G),SZJ_(G)), &
-                         intent(in)    :: var          !< Input 2-D variable in arbitrary mks units [a]
+  type(RealArray_t),     intent(in)    :: var_a        !< Input 2-D variable in arbitrary mks units [a]
                                                        !! or in arbitrary rescaled units [A ~> a] if
                                                        !! tmp_scale is present
   real,                  intent(out)   :: Snm_Re(:)    !< SHT coefficients for the real modes (cosine) in
@@ -63,7 +65,7 @@ subroutine spherical_harmonics_forward(G, CS, var, Snm_Re, Snm_Im, Nd, tmp_scale
   ! local variables
   integer :: Nmax ! Local copy of the maximum degree of the spherical harmonics
   integer :: Ltot ! Local copy of the number of spherical harmonics
-  real, dimension(SZI_(G),SZJ_(G)) :: &
+  real, dimension(var_a%lb(1):var_a%ub(1),var_a%lb(2):var_a%ub(2)) :: &
     pmn,   & ! Current associated Legendre polynomials of degree n and order m [nondim]
     pmnm1, & ! Associated Legendre polynomials of degree n-1 and order m [nondim]
     pmnm2    ! Associated Legendre polynomials of degree n-2 and order m [nondim]
@@ -77,6 +79,7 @@ subroutine spherical_harmonics_forward(G, CS, var, Snm_Re, Snm_Im, Nd, tmp_scale
   integer :: i, j, k
   integer :: is, ie, js, je, isd, ied, jsd, jed
   integer :: m, n, l
+  real, dimension(:,:), contiguous, pointer :: var ! var_a viewed as an array, in the units of var_a
 
   if (.not.CS%initialized) call MOM_error(FATAL, "MOM_spherical_harmonics " // &
     "spherical_harmonics_forward: Module must be initialized before it is used.")
@@ -87,8 +90,9 @@ subroutine spherical_harmonics_forward(G, CS, var, Snm_Re, Snm_Im, Nd, tmp_scale
   Nmax = CS%ndegree ; if (present(Nd)) Nmax = Nd
   Ltot = calc_lmax(Nmax)
 
-  is  = G%isc ; ie  = G%iec ; js  = G%jsc ; je  = G%jec
-  isd = G%isd ; ied = G%ied ; jsd = G%jsd ; jed = G%jed
+  is  = bxH0%idxS(1) ; ie  = bxH0%idxE(1) ; js  = bxH0%idxS(2) ; je  = bxH0%idxE(2)
+  isd = var_a%lb(1) ; ied = var_a%ub(1) ; jsd = var_a%lb(2) ; jed = var_a%ub(2)
+  call var_a%view(var)
 
   do j=jsd,jed ; do i=isd,ied
     pmn(i,j) = 0.0 ; pmnm1(i,j) = 0.0 ; pmnm2(i,j) = 0.0
@@ -157,28 +161,28 @@ subroutine spherical_harmonics_forward(G, CS, var, Snm_Re, Snm_Im, Nd, tmp_scale
 end subroutine spherical_harmonics_forward
 
 !> Calculates inverse spherical harmonics transforms
-subroutine spherical_harmonics_inverse(G, CS, Snm_Re, Snm_Im, var, Nd)
-  type(ocean_grid_type), intent(in)  :: G            !< The ocean's grid structure.
+subroutine spherical_harmonics_inverse(bxH0, CS, Snm_Re, Snm_Im, var_a, Nd)
+  type(Box_t),           intent(in)  :: bxH0         !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(sht_CS),          intent(in)  :: CS           !< Control structure for SHT
   real,                  intent(in)  :: Snm_Re(:)    !< SHT coefficients for the real modes (cosine)
                                                      !! in arbitrary units [a] or [A ~> a]
   real,                  intent(in)  :: Snm_Im(:)    !< SHT coefficients for the imaginary modes (sine) in
                                                      !! the same arbitrary units as Snm_Re [a] or [A ~> a]
-  real, dimension(SZI_(G),SZJ_(G)), &
-                         intent(out) :: var          !< Output 2-D variable in the same arbitrary units
+  type(RealArray_t),     intent(inout) :: var_a      !< Output 2-D variable in the same arbitrary units
                                                      !! as Snm_Re and Snm_Im [a] or [A ~> a]
   integer,     optional, intent(in)  :: Nd           !< Maximum degree of the spherical harmonics
                                                      !! overriding ndegree in the CS [nondim]
   ! local variables
   integer :: Nmax ! Local copy of the maximum degree of the spherical harmonics [nondim]
   real    :: mFac ! A constant multiplier. mFac = 1 (if m==0) or 2 (if m>0) [nondim]
-  real, dimension(SZI_(G),SZJ_(G)) :: &
+  real, dimension(var_a%lb(1):var_a%ub(1),var_a%lb(2):var_a%ub(2)) :: &
     pmn,   & ! Current associated Legendre polynomials of degree n and order m [nondim]
     pmnm1, & ! Associated Legendre polynomials of degree n-1 and order m [nondim]
     pmnm2    ! Associated Legendre polynomials of degree n-2 and order m [nondim]
   integer :: i, j, k
   integer :: is, ie, js, je, isd, ied, jsd, jed
   integer :: m, n, l
+  real, dimension(:,:), contiguous, pointer :: var ! var_a viewed as an array, in the units of var_a
 
   if (.not.CS%initialized) call MOM_error(FATAL, "MOM_spherical_harmonics " // &
     "spherical_harmonics_inverse: Module must be initialized before it is used.")
@@ -188,8 +192,9 @@ subroutine spherical_harmonics_inverse(G, CS, Snm_Re, Snm_Im, var, Nd)
 
   Nmax = CS%ndegree ; if (present(Nd)) Nmax = Nd
 
-  is  = G%isc ; ie  = G%iec ; js  = G%jsc ; je  = G%jec
-  isd = G%isd ; ied = G%ied ; jsd = G%jsd ; jed = G%jed
+  is  = bxH0%idxS(1) ; ie  = bxH0%idxE(1) ; js  = bxH0%idxS(2) ; je  = bxH0%idxE(2)
+  isd = var_a%lb(1) ; ied = var_a%ub(1) ; jsd = var_a%lb(2) ; jed = var_a%ub(2)
+  call var_a%view(var)
 
   do j=jsd,jed ; do i=isd,ied
     pmn(i,j) = 0.0 ; pmnm1(i,j) = 0.0 ; pmnm2(i,j) = 0.0
