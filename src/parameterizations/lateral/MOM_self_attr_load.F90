@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 module MOM_self_attr_load
 
@@ -21,15 +22,22 @@ use MOM_string_functions,    only : lowercase
 use MOM_unit_scaling,        only : unit_scale_type
 use MOM_variables,           only : thermo_var_ptrs
 use MOM_verticalGrid,        only : verticalGrid_type
+use array_mod,               only : RealArray_t, RealArray_C
+use iso_c_binding,           only : c_bool, c_double
+use turbotmp_helperF,        only : io_recorder
 
 implicit none ; private
 
 public calc_SAL, scalar_SAL_sensitivity, SAL_init, SAL_end
+public record_SAL_scalar_CS
+#ifdef _TIM
+public SAL_scalar_CS_to_c
+#endif
 
 #include <MOM_memory.h>
 
-!> The control structure for the MOM_self_attr_load module
-type, public :: SAL_CS ; private
+!> The options and reference bottom pressure read by calc_SAL outside its spherical harmonics branch.
+type, public :: SAL_scalar_CS
   logical :: use_sal_scalar = .false.
     !< If true, use the scalar approximation to calculate SAL.
   logical :: use_sal_sht = .false.
@@ -39,10 +47,35 @@ type, public :: SAL_CS ; private
     !! facilitate convergence.
   logical :: use_bpa = .false.
     !< If true, use bottom pressure anomaly instead of SSH to calculate SAL.
-  real :: eta_prop
-    !< The partial derivative of eta_sal with the local value of eta [nondim].
   real :: linear_scaling
     !< Dimensional coefficients for scalar SAL [nondim] or [Z T2 L-2 R-1 ~> m Pa-1]
+  type(RealArray_t) :: pbot_ref
+    !< Reference bottom pressure [R L2 T-2 ~> Pa]
+end type SAL_scalar_CS
+
+!> bind(C) mirror of SAL_scalar_CS, field-for-field, same order.
+type, bind(C), public :: SAL_scalar_CS_C
+  logical(c_bool) :: use_sal_scalar
+    !< If true, use the scalar approximation to calculate SAL.
+  logical(c_bool) :: use_sal_sht
+    !< If true, use online spherical harmonics to calculate SAL
+  logical(c_bool) :: use_tidal_sal_prev
+    !< If true, read the tidal SAL from the previous iteration of the tides to
+    !! facilitate convergence.
+  logical(c_bool) :: use_bpa
+    !< If true, use bottom pressure anomaly instead of SSH to calculate SAL.
+  real(c_double) :: linear_scaling
+    !< Dimensional coefficients for scalar SAL [nondim] or [Z T2 L-2 R-1 ~> m Pa-1]
+  type(RealArray_C) :: pbot_ref
+    !< Reference bottom pressure [R L2 T-2 ~> Pa]
+end type SAL_scalar_CS_C
+
+!> The control structure for the MOM_self_attr_load module
+type, public :: SAL_CS ; private
+  type(SAL_scalar_CS), public :: SAL_scalar_CS
+    !< The options and reference bottom pressure read by calc_SAL outside its spherical harmonics branch
+  real :: eta_prop
+    !< The partial derivative of eta_sal with the local value of eta [nondim].
   type(sht_CS), allocatable :: sht
     !< Spherical harmonic transforms (SHT) control structure
   integer :: sal_sht_Nd
@@ -86,20 +119,20 @@ subroutine calc_SAL(eta, eta_sal, G, CS, tmp_scale)
 
   Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
 
-  if (CS%use_bpa) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  if (CS%SAL_scalar_CS%use_bpa) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
     bpa(i,j) = eta(i,j) - CS%pbot_ref(i,j)
   enddo ; enddo ; else ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
     bpa(i,j) = eta(i,j)
   enddo ; enddo ; endif
 
   ! use the scalar approximation and/or iterative tidal SAL
-  if (CS%use_sal_scalar .or. CS%use_tidal_sal_prev) then
+  if (CS%SAL_scalar_CS%use_sal_scalar .or. CS%SAL_scalar_CS%use_tidal_sal_prev) then
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      eta_sal(i,j) = CS%linear_scaling * bpa(i,j)
+      eta_sal(i,j) = CS%SAL_scalar_CS%linear_scaling * bpa(i,j)
     enddo ; enddo
 
   ! use the spherical harmonics method
-  elseif (CS%use_sal_sht) then
+  elseif (CS%SAL_scalar_CS%use_sal_sht) then
     call spherical_harmonics_forward(G, CS%sht, bpa, CS%Snm_Re, CS%Snm_Im, CS%sal_sht_Nd, tmp_scale=tmp_scale)
 
     ! Multiply scaling factors to each mode
@@ -170,7 +203,7 @@ subroutine calc_love_scaling(rhoW, rhoE, grav, CS)
     KDat(2) = (-1.0 / 3.0) * H1 - (2.0 / 3.0) * L1 - 1.0
   endif
 
-  if (CS%use_bpa) then
+  if (CS%SAL_scalar_CS%use_bpa) then
     coef_rhoE = 1.0 / (rhoE * grav) ! [Z T2 L-2 R-1 ~> m Pa-1]
   else
     coef_rhoE = rhoW / rhoE ! [nondim]
@@ -222,11 +255,11 @@ subroutine SAL_init(h, tv, G, GV, US, param_file, CS, restart_CS)
   call get_param(param_file, '', "CALCULATE_SAL", calculate_sal, default=tides, do_not_log=.True.)
   if (.not. calculate_sal) return
 
-  call get_param(param_file, mdl, "SAL_USE_BPA", CS%use_bpa, &
+  call get_param(param_file, mdl, "SAL_USE_BPA", CS%SAL_scalar_CS%use_bpa, &
                  "If true, use bottom pressure anomaly to calculate self-attraction and "// &
                  "loading (SAL). Otherwise sea surface height anomaly is used, which is "// &
                  "only accurate for uniform density fluid.", default=.False.)
-  if (CS%use_bpa) then
+  if (CS%SAL_scalar_CS%use_bpa) then
     allocate(CS%pbot_ref(isd:ied, jsd:jed), source=0.0)
     call get_param(param_file, mdl, "SAL_REF_PBOT_CONFIG", bpa_config, default="file", &
                    do_not_log=.True.)
@@ -277,55 +310,56 @@ subroutine SAL_init(h, tv, G, GV, US, param_file, CS, restart_CS)
                  default=99991231, do_not_log=.True.) ! used to check SAL_USE_BPA
   call get_param(param_file, '', "TIDES_ANSWER_DATE", tides_answer_date, &
                  default=default_answer_date, do_not_log=.True.) ! used to check SAL_USE_BPA
-  if (tides_answer_date<=20250131 .and. CS%use_bpa) &
+  if (tides_answer_date<=20250131 .and. CS%SAL_scalar_CS%use_bpa) &
     call MOM_error(FATAL, trim(mdl) // ", SAL_init: SAL_USE_BPA needs to be false to recover "//&
                    "tide answers before 20250131.")
   call get_param(param_file, '', "TIDAL_SAL_FROM_FILE", use_tidal_sal_file, default=.false., &
                  do_not_log=.True.) ! used to set default of SAL_SCALAR_APPROX
-  call get_param(param_file, mdl, "SAL_SCALAR_APPROX", CS%use_sal_scalar, &
+  call get_param(param_file, mdl, "SAL_SCALAR_APPROX", CS%SAL_scalar_CS%use_sal_scalar, &
                  "If true, use the scalar approximation to calculate self-attraction and "//&
                  "loading.", default=tides .and. (.not. use_tidal_sal_file))
-  if (CS%use_sal_scalar .and. CS%use_bpa) &
+  if (CS%SAL_scalar_CS%use_sal_scalar .and. CS%SAL_scalar_CS%use_bpa) &
     call MOM_error(WARNING, trim(mdl) // ", SAL_init: Using bottom pressure anomaly for scalar "//&
                    "approximation SAL is unsubstantiated.")
   call get_param(param_file, mdl, "SAL_SCALAR_VALUE", sal_scalar_value, "The constant of "//&
                  "proportionality between self-attraction and loading (SAL) geopotential "//&
                  "anomaly and barotropic geopotential anomaly. This is only used if "//&
                  "SAL_SCALAR_APPROX is true or USE_PREVIOUS_TIDES is true.", default=0.0, &
-                 units="m m-1", do_not_log=.not.(CS%use_sal_scalar .or. CS%use_tidal_sal_prev), &
+                 units="m m-1", &
+                 do_not_log=.not.(CS%SAL_scalar_CS%use_sal_scalar .or. CS%SAL_scalar_CS%use_tidal_sal_prev), &
                  old_name='TIDE_SAL_SCALAR_VALUE')
-  call get_param(param_file, '', "USE_PREVIOUS_TIDES", CS%use_tidal_sal_prev, &
+  call get_param(param_file, '', "USE_PREVIOUS_TIDES", CS%SAL_scalar_CS%use_tidal_sal_prev, &
                  default=.false., do_not_log=.True.)
-  call get_param(param_file, mdl, "SAL_HARMONICS", CS%use_sal_sht, &
+  call get_param(param_file, mdl, "SAL_HARMONICS", CS%SAL_scalar_CS%use_sal_sht, &
                  "If true, use the online spherical harmonics method to calculate "//&
                  "self-attraction and loading.", default=.false.)
   call get_param(param_file, mdl, "SAL_HARMONICS_DEGREE", CS%sal_sht_Nd, &
                  "The maximum degree of the spherical harmonics transformation used for "// &
                  "calculating the self-attraction and loading term.", &
-                 default=0, do_not_log=(.not. CS%use_sal_sht))
+                 default=0, do_not_log=(.not. CS%SAL_scalar_CS%use_sal_sht))
   call get_param(param_file, mdl, "RHO_SOLID_EARTH", rhoE, &
                  "The mean solid earth density.  This is used for calculating the "// &
                  "self-attraction and loading term.", units="kg m-3", &
-                 default=5517.0, scale=US%kg_m3_to_R, do_not_log=(.not. CS%use_sal_sht))
+                 default=5517.0, scale=US%kg_m3_to_R, do_not_log=(.not. CS%SAL_scalar_CS%use_sal_sht))
 
   ! Set scaling coefficients for scalar approximation
-  if (CS%use_sal_scalar .or. CS%use_tidal_sal_prev) then
-    if (CS%use_sal_scalar .and. CS%use_tidal_sal_prev) then
+  if (CS%SAL_scalar_CS%use_sal_scalar .or. CS%SAL_scalar_CS%use_tidal_sal_prev) then
+    if (CS%SAL_scalar_CS%use_sal_scalar .and. CS%SAL_scalar_CS%use_tidal_sal_prev) then
       CS%eta_prop = 2.0 * sal_scalar_value
     else
       CS%eta_prop = sal_scalar_value
     endif
-    if (CS%use_bpa) then
-      CS%linear_scaling = CS%eta_prop / (GV%Rho0 * GV%g_Earth)
+    if (CS%SAL_scalar_CS%use_bpa) then
+      CS%SAL_scalar_CS%linear_scaling = CS%eta_prop / (GV%Rho0 * GV%g_Earth)
     else
-      CS%linear_scaling = CS%eta_prop
+      CS%SAL_scalar_CS%linear_scaling = CS%eta_prop
     endif
   else
-    CS%eta_prop = 0.0 ; CS%linear_scaling = 0.0
+    CS%eta_prop = 0.0 ; CS%SAL_scalar_CS%linear_scaling = 0.0
   endif
 
   ! Set scaling coefficients for spherical harmonics
-  if (CS%use_sal_sht) then
+  if (CS%SAL_scalar_CS%use_sal_sht) then
     lmax = calc_lmax(CS%sal_sht_Nd)
     allocate(CS%Snm_Re(lmax), source=0.0)
     allocate(CS%Snm_Im(lmax), source=0.0)
@@ -339,6 +373,9 @@ subroutine SAL_init(h, tv, G, GV, US, param_file, CS, restart_CS)
 
   id_clock_SAL = cpu_clock_id('(Ocean SAL)', grain=CLOCK_MODULE)
 
+  if (allocated(CS%pbot_ref)) call CS%SAL_scalar_CS%pbot_ref%alloc(lb=LBOUND(CS%pbot_ref), &
+                                       ub=UBOUND(CS%pbot_ref), source=CS%pbot_ref)
+
 end subroutine SAL_init
 
 !> This subroutine deallocates memory associated with the SAL module.
@@ -347,8 +384,9 @@ subroutine SAL_end(CS)
                                     !! to SAL_init; it is deallocated here.
 
   if (allocated(CS%pbot_ref)) deallocate(CS%pbot_ref)
+  call CS%SAL_scalar_CS%pbot_ref%free()
 
-  if (CS%use_sal_sht) then
+  if (CS%SAL_scalar_CS%use_sal_sht) then
     if (allocated(CS%Love_scaling)) deallocate(CS%Love_scaling)
     if (allocated(CS%Snm_Re)) deallocate(CS%Snm_Re)
     if (allocated(CS%Snm_Im)) deallocate(CS%Snm_Im)
@@ -356,6 +394,42 @@ subroutine SAL_end(CS)
     deallocate(CS%sht)
   endif
 end subroutine SAL_end
+
+!> Converts a SAL_scalar_CS to its bind(C) mirror.
+#ifdef _TIM
+function SAL_scalar_CS_to_c(opts) result(cdesc)
+  type(SAL_scalar_CS), target, intent(in) :: opts !< The options and reference bottom pressure to convert
+  type(SAL_scalar_CS_C) :: cdesc !< bind(C) mirror of opts
+  cdesc%use_sal_scalar     = opts%use_sal_scalar
+  cdesc%use_sal_sht        = opts%use_sal_sht
+  cdesc%use_tidal_sal_prev = opts%use_tidal_sal_prev
+  cdesc%use_bpa            = opts%use_bpa
+  cdesc%linear_scaling     = opts%linear_scaling
+  cdesc%pbot_ref           = opts%pbot_ref%to_c()
+end function SAL_scalar_CS_to_c
+#endif
+
+!> Records the scalar members of a SAL_scalar_CS and whether its reference bottom pressure is
+!! allocated (with an empty suffix), or the values of the allocated reference bottom pressure
+!! (with a non-empty suffix), in a capture file.
+subroutine record_SAL_scalar_CS(rec, prefix, opts, suffix)
+  type(io_recorder),   intent(inout) :: rec    !< The capture file being written
+  character(len=*),    intent(in)    :: prefix !< The start of each record name
+  type(SAL_scalar_CS), intent(in)    :: opts   !< The options and reference bottom pressure to record
+  character(len=*),    intent(in)    :: suffix !< The end of each value record name, or empty to
+                                               !! record the scalars and which arrays are allocated
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_use_sal_scalar", opts%use_sal_scalar)
+    call rec%add(prefix//"_use_sal_sht", opts%use_sal_sht)
+    call rec%add(prefix//"_use_tidal_sal_prev", opts%use_tidal_sal_prev)
+    call rec%add(prefix//"_use_bpa", opts%use_bpa)
+    call rec%add(prefix//"_linear_scaling", opts%linear_scaling)
+    call rec%add(prefix//"_pbot_ref_allocated", opts%pbot_ref%associated())
+  elseif (opts%pbot_ref%associated()) then
+    call rec%add(prefix//"_pbot_ref"//suffix, opts%pbot_ref)
+  endif
+end subroutine record_SAL_scalar_CS
 
 !> \namespace self_attr_load
 !!
