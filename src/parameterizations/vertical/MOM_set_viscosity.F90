@@ -372,6 +372,8 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
   real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
   type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_BBL_TR
   type(set_visc_tv_type) :: tv_a ! Copies of the thermo_var_ptrs fields used by set_viscous_BBL_TR
+  type(RealArray_t) :: u_a, v_a, h_a, dz_a, bbl_u_a, bbl_v_a
+  type(RealArray_t) :: por_face_areaU_a, por_face_areaV_a, por_layer_widthU_a, por_layer_widthV_a
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(BBL): "//&
          "Module must be initialized before it is used.")
@@ -396,12 +398,33 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
   ! Find the vertical distances across layers.
   call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1, do_offload=.true.)
 
+  call u_a%alloc(lb=LBOUND(u), ub=UBOUND(u), source=u)
+  call v_a%alloc(lb=LBOUND(v), ub=UBOUND(v), source=v)
+  call h_a%alloc(lb=LBOUND(h), ub=UBOUND(h), source=h)
+  call dz_a%alloc(lb=LBOUND(dz), ub=UBOUND(dz), source=dz)
+  if (allocated(CS%bbl_u)) call bbl_u_a%alloc(lb=LBOUND(CS%bbl_u), ub=UBOUND(CS%bbl_u), source=CS%bbl_u)
+  if (allocated(CS%bbl_v)) call bbl_v_a%alloc(lb=LBOUND(CS%bbl_v), ub=UBOUND(CS%bbl_v), source=CS%bbl_v)
+  call por_face_areaU_a%alloc(lb=LBOUND(pbv%por_face_areaU), ub=UBOUND(pbv%por_face_areaU), &
+                              source=pbv%por_face_areaU)
+  call por_face_areaV_a%alloc(lb=LBOUND(pbv%por_face_areaV), ub=UBOUND(pbv%por_face_areaV), &
+                              source=pbv%por_face_areaV)
+  call por_layer_widthU_a%alloc(lb=LBOUND(pbv%por_layer_widthU), ub=UBOUND(pbv%por_layer_widthU), &
+                                source=pbv%por_layer_widthU)
+  call por_layer_widthV_a%alloc(lb=LBOUND(pbv%por_layer_widthV), ub=UBOUND(pbv%por_layer_widthV), &
+                                source=pbv%por_layer_widthV)
   call tv_a%build_from(tv)
   call visc_a%build_from(visc)
-  call set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS%BBL_opts_CS, CS%set_visc_consts_CS, &
-                          CS%bbl_u, CS%bbl_v, CS%debug, CS%OBC, pbv)
+  call set_viscous_BBL_TR(u_a, v_a, h_a, dz_a, tv_a, visc_a, G, GV, US, CS%BBL_opts_CS, CS%set_visc_consts_CS, &
+                          bbl_u_a, bbl_v_a, CS%debug, CS%OBC, por_face_areaU_a, por_face_areaV_a, &
+                          por_layer_widthU_a, por_layer_widthV_a)
   call visc_a%copy_back(visc)
   call tv_a%free()
+  if (bbl_u_a%associated()) call bbl_u_a%copy2F(CS%bbl_u)
+  if (bbl_v_a%associated()) call bbl_v_a%copy2F(CS%bbl_v)
+  call u_a%free() ; call v_a%free() ; call h_a%free() ; call dz_a%free()
+  call bbl_u_a%free() ; call bbl_v_a%free()
+  call por_face_areaU_a%free() ; call por_face_areaV_a%free()
+  call por_layer_widthU_a%free() ; call por_layer_widthV_a%free()
 
 ! Offer diagnostics for averaging
   if (CS%id_bbl_thick_u > 0) &
@@ -440,18 +463,16 @@ end subroutine set_viscous_BBL
 
 !> The implementation of set_viscous_BBL (the root of its call tree): calculates the thickness of
 !! the bottom boundary layer and the viscosity within that layer.
-subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, bbl_u, bbl_v, debug, OBC, pbv)
+subroutine set_viscous_BBL_TR(u_a, v_a, h_a, dz_a, tv_a, visc_a, G, GV, US, CS, consts, bbl_u_a, bbl_v_a, &
+                              debug, OBC, por_face_areaU_a, por_face_areaV_a, por_layer_widthU_a, &
+                              por_layer_widthV_a)
   type(ocean_grid_type),    intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type),  intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),    intent(in)    :: US   !< A dimensional unit scaling type
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), &
-                            intent(in)    :: u    !< The zonal velocity [L T-1 ~> m s-1].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), &
-                            intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                            intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                            intent(in)    :: dz   !< Height change across layers [Z ~> m]
+  type(RealArray_t),        intent(in)    :: u_a  !< The zonal velocity [L T-1 ~> m s-1].
+  type(RealArray_t),        intent(in)    :: v_a  !< The meridional velocity [L T-1 ~> m s-1].
+  type(RealArray_t),        intent(in)    :: h_a  !< Layer thicknesses [H ~> m or kg m-2].
+  type(RealArray_t),        intent(in)    :: dz_a !< Height change across layers [Z ~> m]
   type(set_visc_tv_type),   intent(in)    :: tv_a !< A structure containing pointers to any
                                                   !! available thermodynamic fields. Absent fields
                                                   !! have NULL pointers.
@@ -461,13 +482,14 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, 
                                                   !! call to set_visc_init.
   type(set_visc_consts_CS), intent(in)   :: consts !< Persistent container copies of the init-time
                                                   !! constant arrays
-  real, allocatable, dimension(:,:), &
-                            intent(inout) :: bbl_u !< BBL mean U current [L T-1 ~> m s-1]
-  real, allocatable, dimension(:,:), &
-                            intent(inout) :: bbl_v !< BBL mean V current [L T-1 ~> m s-1]
+  type(RealArray_t),        intent(inout) :: bbl_u_a !< BBL mean U current [L T-1 ~> m s-1]
+  type(RealArray_t),        intent(inout) :: bbl_v_a !< BBL mean V current [L T-1 ~> m s-1]
   logical,                  intent(in)    :: debug !< If true, write verbose checksums for debugging purposes.
   type(ocean_OBC_type),     pointer       :: OBC  !< Open boundaries control structure
-  type(porous_barrier_type),intent(in)    :: pbv  !< porous barrier fractional cell metrics
+  type(RealArray_t),        intent(in)    :: por_face_areaU_a !< fractional open area of U-faces [nondim]
+  type(RealArray_t),        intent(in)    :: por_face_areaV_a !< fractional open area of V-faces [nondim]
+  type(RealArray_t),        intent(in)    :: por_layer_widthU_a !< fractional open width of U-faces [nondim]
+  type(RealArray_t),        intent(in)    :: por_layer_widthV_a !< fractional open width of V-faces [nondim]
 
   ! Local variables
   real, dimension(SZIB_(G),SZJB_(G)) :: &
@@ -643,6 +665,15 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, 
   real, dimension(:,:), contiguous, pointer :: tideamp ! RMS tidal amplitude at h points [Z T-1 ~> m s-1]
   real, dimension(:), contiguous, pointer :: Rlay ! The target coordinate value (potential density) in each
                                                    ! layer [R ~> kg m-3]
+  real, dimension(:,:,:), contiguous, pointer :: u ! The zonal velocity [L T-1 ~> m s-1]
+  real, dimension(:,:,:), contiguous, pointer :: v ! The meridional velocity [L T-1 ~> m s-1]
+  real, dimension(:,:,:), contiguous, pointer :: h ! Layer thicknesses [H ~> m or kg m-2]
+  real, dimension(:,:,:), contiguous, pointer :: dz ! Height change across layers [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: bbl_u, bbl_v ! BBL mean U and V currents [L T-1 ~> m s-1]
+  real, dimension(:,:,:), contiguous, pointer :: por_face_areaU, por_face_areaV ! fractional open areas of
+                                                   ! U- and V-faces [nondim]
+  real, dimension(:,:,:), contiguous, pointer :: por_layer_widthU, por_layer_widthV ! fractional open widths of
+                                                   ! U- and V-faces [nondim]
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
@@ -654,6 +685,17 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, 
   tideampfac2_x_0p5 = CS%tideampfac2*0.5
 
   use_BBL_EOS = associated(tv_a%eqn_of_state) .and. CS%BBL_use_EOS
+  call u_a%view(u)
+  call v_a%view(v)
+  call h_a%view(h)
+  call dz_a%view(dz)
+  call por_face_areaU_a%view(por_face_areaU)
+  call por_face_areaV_a%view(por_face_areaV)
+  call por_layer_widthU_a%view(por_layer_widthU)
+  call por_layer_widthV_a%view(por_layer_widthV)
+  nullify(bbl_u, bbl_v)
+  if (bbl_u_a%associated()) call bbl_u_a%view(bbl_u)
+  if (bbl_v_a%associated()) call bbl_v_a%view(bbl_v)
   nullify(Ray_u, Ray_v, bbl_thick_u, bbl_thick_v, kv_bbl_u, kv_bbl_v, T, S, SpV_avg, p_surf)
   if (visc_a%Ray_u_a%associated()) call visc_a%Ray_u_a%view(Ray_u)
   if (visc_a%Ray_v_a%associated()) call visc_a%Ray_v_a%view(Ray_v)
@@ -1037,9 +1079,9 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, 
           endif ; endif
 
           ! Diagnostic BBL flow speed at u- and v-points.
-          if (allocated(bbl_u) .and. m==1) then
+          if (associated(bbl_u) .and. m==1) then
             if (hwtot > 0.0) bbl_u(I,j) = hutot/hwtot
-          elseif (allocated(bbl_v) .and. m==2) then
+          elseif (associated(bbl_v) .and. m==2) then
             if (hwtot > 0.0) bbl_v(i,J) = hutot/hwtot
           endif
         enddo
@@ -1346,8 +1388,8 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, 
         BBL_visc_frac = 0.0
         do K=nz,1,-1
           !modify L(K) for porous barrier parameterization
-          if (m==1) then ; L(K) = L(K)*pbv%por_layer_widthU(I,j,K)
-          else ; L(K) = L(K)*pbv%por_layer_widthV(i,J,K) ; endif
+          if (m==1) then ; L(K) = L(K)*por_layer_widthU(I,j,K)
+          else ; L(K) = L(K)*por_layer_widthV(i,J,K) ; endif
 
           ! Determine the drag contributing to the bottom boundary layer
           ! and the Rayleigh drag that acts on each layer.
@@ -1366,8 +1408,8 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, consts, 
             endif
 
             h_vel_pos = h_vel(i,j,k) + h_neglect
-            if (m==1) then ; Cell_width = G%dy_Cu(I,j)*pbv%por_face_areaU(I,j,k)
-            else ; Cell_width = G%dx_Cv(i,J)*pbv%por_face_areaV(i,J,k) ; endif
+            if (m==1) then ; Cell_width = G%dy_Cu(I,j)*por_face_areaU(I,j,k)
+            else ; Cell_width = G%dx_Cv(i,J)*por_face_areaV(i,J,k) ; endif
             gam = 1.0 - L(K+1)/L(K)
             Rayleigh = cdrag_conv * (L(K)-L(K+1)) * (1.0-BBL_frac) * &
                 (12.0*CS%c_Smag*h_vel_pos) /  (12.0*CS%c_Smag*h_vel_pos + &
@@ -2298,6 +2340,7 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   type(set_visc_forces_type) :: forces_a ! Copies of the mech_forcing fields used by set_viscous_ML_TR
   type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_ML_TR
   type(set_visc_tv_type) :: tv_a ! Copies of the thermo_var_ptrs fields used by set_viscous_ML_TR
+  type(RealArray_t) :: u_a, v_a, h_a, U_star_2d_a
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
          "Module must be initialized before it is used.")
@@ -2316,14 +2359,19 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   ! Extract the friction velocity from the forcing type.
   call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
 
+  call u_a%alloc(lb=LBOUND(u), ub=UBOUND(u), source=u)
+  call v_a%alloc(lb=LBOUND(v), ub=UBOUND(v), source=v)
+  call h_a%alloc(lb=LBOUND(h), ub=UBOUND(h), source=h)
+  call U_star_2d_a%alloc(lb=LBOUND(U_star_2d), ub=UBOUND(U_star_2d), source=U_star_2d)
   call tv_a%build_from(tv)
   call forces_a%build_from(forces)
   call visc_a%build_from(visc)
-  call set_viscous_ML_TR(u, v, h, tv_a, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS%ML_opts_CS, &
+  call set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, G, GV, US, CS%ML_opts_CS, &
                          CS%set_visc_consts_CS)
   call visc_a%copy_back(visc)
   call forces_a%free()
   call tv_a%free()
+  call u_a%free() ; call v_a%free() ; call h_a%free() ; call U_star_2d_a%free()
   if (associated(forces%frac_shelf_u)) &
     call set_viscous_ML_shelf(u, v, h, tv, forces, visc, G, GV, US, CS)
 
@@ -2339,25 +2387,21 @@ end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(u, v, h, tv_a, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS, consts)
+subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, G, GV, US, CS, consts)
   type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
-  real, dimension(SZIB_(G),SZJ_(G),SZK_(GV)), &
-                           intent(in)    :: u    !< The zonal velocity [L T-1 ~> m s-1].
-  real, dimension(SZI_(G),SZJB_(G),SZK_(GV)), &
-                           intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
-  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
-                           intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
+  type(RealArray_t),       intent(in)    :: u_a  !< The zonal velocity [L T-1 ~> m s-1].
+  type(RealArray_t),       intent(in)    :: v_a  !< The meridional velocity [L T-1 ~> m s-1].
+  type(RealArray_t),       intent(in)    :: h_a  !< Layer thicknesses [H ~> m or kg m-2].
   type(set_visc_tv_type),  intent(in)    :: tv_a !< A structure containing pointers to any available
                                                  !! thermodynamic fields. Absent fields have
                                                  !! NULL pointers.
   type(set_visc_forces_type), intent(in) :: forces_a !< A structure with the driving mechanical forces
-  real, dimension(SZI_(G),SZJ_(G)), &
-                           intent(in)    :: U_star_2d !< The wind friction velocity in thickness-based units,
-                                                      !! calculated using the Boussinesq reference density or the
-                                                      !! time-evolving surface density in non-Boussinesq mode
-                                                      !! [H T-1 ~> m s-1 or kg m-2 s-1]
+  type(RealArray_t),       intent(in)    :: U_star_2d_a !< The wind friction velocity in thickness-based units,
+                                                        !! calculated using the Boussinesq reference density or the
+                                                        !! time-evolving surface density in non-Boussinesq mode
+                                                        !! [H T-1 ~> m s-1 or kg m-2 s-1]
   type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
                                                  !! related fields.
   real,                    intent(in)    :: dt   !< Time increment [T ~> s].
@@ -2432,6 +2476,11 @@ subroutine set_viscous_ML_TR(u, v, h, tv_a, forces_a, U_star_2d, visc_a, dt, G, 
                                                           ! surface mixed layer at u- and v-points [nondim]
   real, dimension(:,:,:), contiguous, pointer :: T, S ! The potential temperature [C ~> degC] and salinity [S ~> ppt]
   real, dimension(:,:), contiguous, pointer :: p_surf ! The ocean surface pressure [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), contiguous, pointer :: u ! The zonal velocity [L T-1 ~> m s-1]
+  real, dimension(:,:,:), contiguous, pointer :: v ! The meridional velocity [L T-1 ~> m s-1]
+  real, dimension(:,:,:), contiguous, pointer :: h ! Layer thicknesses [H ~> m or kg m-2]
+  real, dimension(:,:), contiguous, pointer :: U_star_2d ! The wind friction velocity in thickness-based units
+                                                   ! [H T-1 ~> m s-1 or kg m-2 s-1]
   real, dimension(:), contiguous, pointer :: Rlay ! The target coordinate value (potential density) in each
                                                    ! layer [R ~> kg m-3]
 
@@ -2446,6 +2495,10 @@ subroutine set_viscous_ML_TR(u, v, h, tv_a, forces_a, U_star_2d, visc_a, dt, G, 
   h_tiny = 2.0*GV%Angstrom_H + h_neglect
   g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
 
+  call u_a%view(u)
+  call v_a%view(v)
+  call h_a%view(h)
+  call U_star_2d_a%view(U_star_2d)
   nullify(taux, tauy, nkml_visc_u, nkml_visc_v, T, S, p_surf, Rlay)
   if (CS%dynamic_viscous_ML) then
     call visc_a%nkml_visc_u_a%view(nkml_visc_u)
