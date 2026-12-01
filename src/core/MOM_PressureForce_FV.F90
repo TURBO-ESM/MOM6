@@ -16,6 +16,7 @@ use MOM_error_handler, only : MOM_error, FATAL, WARNING, is_root_pe
 use MOM_file_parser, only : get_param, log_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
 use MOM_PressureForce_Mont, only : set_pbce_Bouss, set_pbce_nonBouss
+use MOM_PressureForce_Mont, only : PF_vgrid_consts_CS, PF_vgrid_consts_build
 use MOM_self_attr_load, only : calc_SAL, SAL_CS, SAL_scalar_CS
 use MOM_tidal_forcing, only : calc_tidal_forcing, tidal_forcing_CS, tidal_opts_CS, tidal_forcing_time
 use MOM_tidal_forcing, only : calc_tidal_forcing_legacy
@@ -174,6 +175,8 @@ type, public :: PressureForce_FV_CS ; private
   logical :: initialized = .false. !< True if this control structure has been initialized.
   type(PF_FV_opts_CS), public :: PF_FV_opts_CS !< Options used by PressureForce_FV_Bouss and
                             !! PressureForce_FV_nonBouss
+  type(PF_vgrid_consts_CS), public :: PF_vgrid_consts_CS !< The vertical grid constants read by the
+                            !! finite volume forms and Set_pbce_Bouss/_nonBouss
   type(time_type), pointer, public :: Time !< A pointer to the ocean model's clock.
   type(diag_ctrl), pointer :: diag !< A structure that is used to regulate the
                             !! timing of diagnostic output.
@@ -2851,6 +2854,8 @@ subroutine PressureForce_FV_init(Time, G, GV, US, param_file, diag, CS, ADp, SAL
   !$omp target update to (CS)
 
   call log_param(param_file, mdl, "GFS / G_EARTH", CS%PF_FV_opts_CS%GFS_scale, units="nondim")
+
+  call PF_vgrid_consts_build(CS%PF_vgrid_consts_CS, GV)
 
 end subroutine PressureForce_FV_init
 

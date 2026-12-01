@@ -6,8 +6,8 @@
 !> Provides the Montgomery potential form of pressure gradient
 module MOM_PressureForce_Mont
 
-use iso_c_binding, only : c_bool, c_double
-use array_mod, only : RealArray_t
+use iso_c_binding, only : c_bool, c_double, c_int
+use array_mod, only : RealArray_t, RealArray_C
 use box_mod, only : Box_t
 use MOM_density_integrals, only : int_specific_vol_dp_TR
 use MOM_density_integrals, only : PressureForce_tv_type
@@ -33,6 +33,10 @@ public PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss, Set_pbce_Bouss
 public Set_pbce_nonBouss, PressureForce_Mont_init
 public PressureForce_Mont_pre, PressureForce_Mont_post
 public PF_Mont_opts_CS_C, PF_Mont_opts_CS_to_c, record_PF_Mont_opts_CS
+public PF_vgrid_consts_CS_C, PF_vgrid_consts_build, record_PF_vgrid_consts_CS
+#ifdef _TIM
+public PF_vgrid_consts_CS_to_c
+#endif
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
@@ -61,11 +65,65 @@ type, bind(C) :: PF_Mont_opts_CS_C
                                    !! Usually this ratio is 1.
 end type PF_Mont_opts_CS_C
 
+!> The vertical grid constants read by the pressure force kernels and Set_pbce_Bouss/_nonBouss.
+type, public :: PF_vgrid_consts_CS
+  real :: g_Earth   !< The gravitational acceleration [L2 Z-1 T-2 ~> m s-2].
+  real :: Rho0      !< The density used in the Boussinesq approximation or nominal
+                    !! density used to convert depths into mass units [R ~> kg m-3].
+  real :: H_to_Z        !< A constant that translates thickness units to the units of
+                        !! depth [Z H-1 ~> 1 or m3 kg-1].
+  real :: Z_to_H        !< A constant that translates depth units to thickness units
+                        !! depth [H Z-1 ~> 1 or kg m-3].
+  real :: H_to_RZ       !< A constant that translates thickness units to the units of
+                        !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+  real :: H_subroundoff !< A thickness that is so small that it can be added to a thickness of
+                        !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                        !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+  real :: dZ_subroundoff !< A thickness in height units that is so small that it can be added to a
+                        !! vertical distance of Angstrom_Z or 1e-17 m without changing it at the bit
+                        !! level [Z ~> m].  This is the height equivalent of H_subroundoff.
+  integer :: nk_rho_varies = 0 !< The number of layers at the top where the
+                        !! density does not track any target density.
+  logical :: semi_Boussinesq !< If true, do non-Boussinesq pressure force calculations and
+                        !! use mass-based "thicknesses, but use Rho0 to convert layer thicknesses
+                        !! into certain height changes.  This only applies if BOUSSINESQ is false.
+  type(RealArray_t) :: Rlay_a    !< The target coordinate value (potential density) in each layer [R ~> kg m-3].
+  type(RealArray_t) :: g_prime_a !< The reduced gravity at each interface [L2 Z-1 T-2 ~> m s-2].
+end type PF_vgrid_consts_CS
+
+!> bind(C) mirror of PF_vgrid_consts_CS, field-for-field, same order.
+type, bind(C) :: PF_vgrid_consts_CS_C
+  real(c_double) :: g_Earth   !< The gravitational acceleration [L2 Z-1 T-2 ~> m s-2].
+  real(c_double) :: Rho0      !< The density used in the Boussinesq approximation or nominal
+                    !! density used to convert depths into mass units [R ~> kg m-3].
+  real(c_double) :: H_to_Z        !< A constant that translates thickness units to the units of
+                        !! depth [Z H-1 ~> 1 or m3 kg-1].
+  real(c_double) :: Z_to_H        !< A constant that translates depth units to thickness units
+                        !! depth [H Z-1 ~> 1 or kg m-3].
+  real(c_double) :: H_to_RZ       !< A constant that translates thickness units to the units of
+                        !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+  real(c_double) :: H_subroundoff !< A thickness that is so small that it can be added to a thickness of
+                        !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                        !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+  real(c_double) :: dZ_subroundoff !< A thickness in height units that is so small that it can be added to a
+                        !! vertical distance of Angstrom_Z or 1e-17 m without changing it at the bit
+                        !! level [Z ~> m].  This is the height equivalent of H_subroundoff.
+  integer(c_int) :: nk_rho_varies !< The number of layers at the top where the
+                        !! density does not track any target density.
+  logical(c_bool) :: semi_Boussinesq !< If true, do non-Boussinesq pressure force calculations and
+                        !! use mass-based "thicknesses, but use Rho0 to convert layer thicknesses
+                        !! into certain height changes.  This only applies if BOUSSINESQ is false.
+  type(RealArray_C) :: Rlay_a    !< The target coordinate value (potential density) in each layer [R ~> kg m-3].
+  type(RealArray_C) :: g_prime_a !< The reduced gravity at each interface [L2 Z-1 T-2 ~> m s-2].
+end type PF_vgrid_consts_CS_C
+
 !> Control structure for the Montgomery potential form of pressure gradient
 type, public :: PressureForce_Mont_CS ; private
   logical :: initialized = .false. !< True if this control structure has been initialized.
   type(PF_Mont_opts_CS), public :: PF_Mont_opts_CS !< Options used by PressureForce_Mont_Bouss and
                             !! PressureForce_Mont_nonBouss
+  type(PF_vgrid_consts_CS), public :: PF_vgrid_consts_CS !< The vertical grid constants read by the
+                            !! Montgomery forms and Set_pbce_Bouss/_nonBouss
   type(time_type), pointer :: Time => NULL() !< A pointer to the ocean model's clock.
   type(diag_ctrl), pointer :: diag => NULL() !< A structure that is used to regulate
                             !! the timing of diagnostic output.
@@ -104,6 +162,70 @@ subroutine record_PF_Mont_opts_CS(rec, prefix, opts)
   call rec%add(prefix//"_Rho0", opts%Rho0)
   call rec%add(prefix//"_GFS_scale", opts%GFS_scale)
 end subroutine record_PF_Mont_opts_CS
+
+!> Fills a PF_vgrid_consts_CS from the vertical grid, including persistent copies of Rlay and g_prime.
+subroutine PF_vgrid_consts_build(vgrid, GV)
+  type(PF_vgrid_consts_CS), intent(inout) :: vgrid !< The vertical grid constants to fill
+  type(verticalGrid_type),  intent(in)    :: GV    !< Ocean vertical grid structure
+
+  vgrid%g_Earth = GV%g_Earth
+  vgrid%Rho0 = GV%Rho0
+  vgrid%H_to_Z = GV%H_to_Z
+  vgrid%Z_to_H = GV%Z_to_H
+  vgrid%H_to_RZ = GV%H_to_RZ
+  vgrid%H_subroundoff = GV%H_subroundoff
+  vgrid%dZ_subroundoff = GV%dZ_subroundoff
+  vgrid%nk_rho_varies = GV%nk_rho_varies
+  vgrid%semi_Boussinesq = GV%semi_Boussinesq
+  call vgrid%Rlay_a%alloc(lb=LBOUND(GV%Rlay), ub=UBOUND(GV%Rlay), source=GV%Rlay)
+  call vgrid%g_prime_a%alloc(lb=LBOUND(GV%g_prime), ub=UBOUND(GV%g_prime), source=GV%g_prime)
+end subroutine PF_vgrid_consts_build
+
+!> Converts a PF_vgrid_consts_CS to its bind(C) mirror.
+#ifdef _TIM
+function PF_vgrid_consts_CS_to_c(vgrid) result(cdesc)
+  type(PF_vgrid_consts_CS), target, intent(in) :: vgrid !< The vertical grid constants to convert
+  type(PF_vgrid_consts_CS_C) :: cdesc !< bind(C) mirror of vgrid
+  cdesc%g_Earth = vgrid%g_Earth
+  cdesc%Rho0 = vgrid%Rho0
+  cdesc%H_to_Z = vgrid%H_to_Z
+  cdesc%Z_to_H = vgrid%Z_to_H
+  cdesc%H_to_RZ = vgrid%H_to_RZ
+  cdesc%H_subroundoff = vgrid%H_subroundoff
+  cdesc%dZ_subroundoff = vgrid%dZ_subroundoff
+  cdesc%nk_rho_varies = vgrid%nk_rho_varies
+  cdesc%semi_Boussinesq = vgrid%semi_Boussinesq
+  cdesc%Rlay_a = vgrid%Rlay_a%to_c()
+  cdesc%g_prime_a = vgrid%g_prime_a%to_c()
+end function PF_vgrid_consts_CS_to_c
+#endif
+
+!> Records the scalar members of a PF_vgrid_consts_CS and whether its arrays are allocated (with an
+!! empty suffix), or the values of the allocated arrays (with a non-empty suffix), in a capture file.
+subroutine record_PF_vgrid_consts_CS(rec, prefix, vgrid, suffix)
+  type(io_recorder),        intent(inout) :: rec    !< The capture file being written
+  character(len=*),         intent(in)    :: prefix !< The start of each record name
+  type(PF_vgrid_consts_CS), intent(in)    :: vgrid  !< The vertical grid constants to record
+  character(len=*),         intent(in)    :: suffix !< The end of each value record name, or empty to
+                                                    !! record the scalars and which arrays are allocated
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_g_Earth", vgrid%g_Earth)
+    call rec%add(prefix//"_Rho0", vgrid%Rho0)
+    call rec%add(prefix//"_H_to_Z", vgrid%H_to_Z)
+    call rec%add(prefix//"_Z_to_H", vgrid%Z_to_H)
+    call rec%add(prefix//"_H_to_RZ", vgrid%H_to_RZ)
+    call rec%add(prefix//"_H_subroundoff", vgrid%H_subroundoff)
+    call rec%add(prefix//"_dZ_subroundoff", vgrid%dZ_subroundoff)
+    call rec%add(prefix//"_nk_rho_varies", vgrid%nk_rho_varies)
+    call rec%add(prefix//"_semi_Boussinesq", vgrid%semi_Boussinesq)
+    call rec%add(prefix//"_Rlay_a_allocated", vgrid%Rlay_a%associated())
+    call rec%add(prefix//"_g_prime_a_allocated", vgrid%g_prime_a%associated())
+  else
+    if (vgrid%Rlay_a%associated()) call rec%add(prefix//"_Rlay_a"//suffix, vgrid%Rlay_a)
+    if (vgrid%g_prime_a%associated()) call rec%add(prefix//"_g_prime_a"//suffix, vgrid%g_prime_a)
+  endif
+end subroutine record_PF_vgrid_consts_CS
 
 !> \brief Non-Boussinesq Montgomery-potential form of pressure gradient
 !!
@@ -1186,6 +1308,8 @@ subroutine PressureForce_Mont_init(Time, G, GV, US, param_file, diag, CS, SAL_CS
   if (GV%g_prime(1) /= GV%g_Earth) CS%PF_Mont_opts_CS%GFS_scale = GV%g_prime(1) / GV%g_Earth
 
   call log_param(param_file, mdl, "GFS / G_EARTH", CS%PF_Mont_opts_CS%GFS_scale, units="nondim")
+
+  call PF_vgrid_consts_build(CS%PF_vgrid_consts_CS, GV)
 
 end subroutine PressureForce_Mont_init
 
