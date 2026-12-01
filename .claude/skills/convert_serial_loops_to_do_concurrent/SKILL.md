@@ -30,15 +30,29 @@ do concurrent (maps) or interchange them (per-point reductions). Bodies untouche
 
 ## Classification (`check_loop_independence.py` in this directory)
 
-Run `check_loop_independence.py <file> <subroutines>`; it classifies every serial nest (`do`
-statements directly nested, on one line or consecutive lines) and is conservative: anything it
-cannot prove is SEQUENTIAL.
+Run `check_loop_independence.py <file> <subroutines>` (add `--drop-omp` when the plan drops CPU
+OpenMP); it classifies every serial nest (`do` statements directly nested, on one line or
+consecutive lines) and is conservative: anything it cannot prove is SEQUENTIAL.
+
+**Scalars.** "Assigned before it is read" is checked per path: an assignment inside a `do` counts
+only until its `enddo`, one inside an `if`/`select` branch counts after the construct only if every
+branch (including an `else`/`case default`) assigns it, a branch ending in `cycle`/`exit`/`return`
+drops out, and one under a one-line `if` never counts after that statement. A scalar also must not
+be **live after the loop**: read after it before a definite reassignment, at the top of an
+enclosing loop's next iteration, or a dummy argument. A running maximum, an OR flag (`do_any`)
+or a scalar sum is carried or a reduction, never `local`.
+
+**Calls and `exit`.** A call to a `pure`/`elemental` subroutine of the same file is analysed
+through its dummies' intents: `in` actuals are reads, `out` actuals writes, `inout` both (an
+undeclared intent counts as `inout`); a whole-array actual written is a whole-array write. Any
+other call is SEQUENTIAL. An `exit` counts only against the loop it leaves (one in an inner loop
+does not block the levels around it).
 
 | Class | Condition (all must hold) | Conversion |
 |---|---|---|
-| **MAP** | every array written is indexed by exactly the loop indices (or a scalar that is an index shift, `k = kstart + kk - 1`), with `:` allowed for whole dimensions; an array that is written is read only at the written point; every scalar assigned in the body is assigned before it is read; no `exit`, `return`, `goto`, I/O, or `call` (a `pure`/`elemental` call is confirmed by hand) | one `do concurrent` over the nest's indices, in the original nest order; the assigned scalars go in `DO_LOCALITY(local(...))` |
+| **MAP** | every array written is indexed by exactly the loop indices (or a scalar that is an index shift, `k = kstart + kk - 1`), with `:` allowed for whole dimensions; an array that is written is read only at the written point; every scalar assigned in the body is assigned before it is read and is not live after the loop (**Scalars**); no `exit`, `return`, `goto`, I/O, or `call` other than to a `pure`/`elemental` subroutine of the file (**Calls**) | one `do concurrent` over the nest's indices, in the original nest order; the assigned scalars go in `DO_LOCALITY(local(...))` |
 | **REDUCTION** | as MAP, except some targets omit the **outermost** index and are only accumulated (`X(i,j) = X(i,j) + …`) | interchange: `do concurrent` over the inner indices, the outer index as a serial `do` inside. Each point still accumulates in the original order, so the sum is bit-for-bit. |
-| **SEQUENTIAL** | anything else (carried scalars, shifted reads of a written array, inner loops, calls, a write to a scalar derived-type component, an `!$omp`/`!$acc` directive on or in the nest) | none as a whole; inner nests of a sequential loop are classified on their own (e.g. a smoothing pass loop stays serial, its sweeps convert), then its levels (below) |
+| **SEQUENTIAL** | anything else (carried or live-out scalars, shifted reads of a written array, inner loops, calls, a write to a scalar derived-type component, an `!$acc` or `!$omp` directive on or in the nest, unless `--drop-omp` and not `!$omp target`) | none as a whole; inner nests of a sequential loop are classified on their own (e.g. a smoothing pass loop stays serial, its sweeps convert), then its levels (below) |
 
 **Levels.** Every serial `do` left outside a MAP or REDUCTION nest (each level of a SEQUENTIAL
 nest, perfectly nested or not) is then classified on its own, over its whole body, inner loops
@@ -46,7 +60,7 @@ included:
 
 | Verdict | Condition (all must hold) | Conversion |
 |---|---|---|
-| **LEVEL-CONCURRENT** | every array the body writes takes this loop's index as one bare subscript, at the same position in every reference to it (its other subscripts may be a constant, an enclosing loop's index, or anything else free of this index); every scalar assigned, and every inner serial loop's index, is assigned before it is read; no `exit`, `return`, `goto`, I/O, `call`, directive or loop step | this `do` alone becomes `do concurrent`, its body unchanged; one whose whole body is another LEVEL-CONCURRENT loop merges with it into one header (the checker names the merge) |
+| **LEVEL-CONCURRENT** | every array the body writes takes this loop's index as one bare subscript, at the same position in every reference to it (its other subscripts may be a constant, an enclosing loop's index, or anything else free of this index); every scalar assigned, and every inner serial loop's index, is assigned before it is read and is not live after the loop; no `exit` leaving this loop, no `return`, `goto`, I/O, `call` other than to a `pure`/`elemental` subroutine of the file, directive (as for SEQUENTIAL) or loop step | this `do` alone becomes `do concurrent`, its body unchanged; one whose whole body is another LEVEL-CONCURRENT loop merges with it into one header (the checker names the merge) |
 | **LEVEL-SERIAL** | anything else | none |
 
 Distinct iterations then touch disjoint elements of every written array, and each runs its own
@@ -58,7 +72,9 @@ changes: no loop is interchanged or fused.
 Raw-array code works the same: derived-type designators (`CS%Kh_bg_xy(I,J)`, `G%IdxCu(I,j)`) are
 treated as arrays, and a nest carrying a device directive stays serial until the plan's
 device-directive policy says how to treat it (converting it changes what runs on the device and
-what data must be there). `cycle` is allowed in `do concurrent`; `exit` is not. Distinct array names are assumed not to
+what data must be there). When the plan drops CPU OpenMP (`--drop-omp`), a converted nest's
+`!$OMP parallel do` directive and its `!$OMP` continuation lines (and a matching
+`!$OMP end parallel do`) are deleted with it; `!$omp target` and `!$acc` still keep a nest serial. `cycle` is allowed in `do concurrent`; `exit` is not. Distinct array names are assumed not to
 alias; that holds for `%view` pointers of distinct containers and must be confirmed otherwise.
 **Show the table before editing.** A nest the plan expects converted that comes out SEQUENTIAL is
 a question for the user, never forced.
@@ -111,7 +127,8 @@ Run the checker on every target; table subroutine, line, nest, class, `local` li
 
 ## Invariants (hard rules)
 
-- Only loop-control statements change; bodies, their order and arithmetic never do.
+- Only loop-control statements change (and, under `--drop-omp`, the CPU OpenMP directives of the
+  loops converted); bodies, their order and arithmetic never do.
 - No loop converted without the checker's MAP, REDUCTION or LEVEL-CONCURRENT verdict; no
   LEVEL-SERIAL loop forced.
 - Every scalar assigned in a converted loop is `local`.

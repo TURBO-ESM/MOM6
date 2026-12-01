@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Classify the serial `do` loop nests of MOM6 subroutines for convert_serial_loops_to_do_concurrent.
 
-Usage: check_loop_independence.py <file.F90> <subroutine>[,<subroutine>...]
+Usage: check_loop_independence.py <file.F90> <subroutine>[,<subroutine>...] [--drop-omp]
+
+  --drop-omp  the plan drops CPU OpenMP: an `!$omp` directive (other than `!$omp target`) no longer
+              keeps a loop serial; `!$acc` and `!$omp target` still do
 
 For every serial nest (`do a=... ; do b=...` chained on one line, or nested on following lines
 with nothing between the `do` statements) prints one of:
@@ -21,14 +24,26 @@ array names never alias (true for distinct `%view` pointers of distinct containe
 distinct dummies).  Derived-type designators (`CS%Kh_bg_xy(I,J)`, `G%IdxCu(I,j)`) are treated as
 arrays; a write to a scalar component inside a nest is shared by all iterations, so SEQUENTIAL.
 A nest with an `!$omp`/`!$acc` directive on it or inside it is SEQUENTIAL until the plan's
-device-directive policy says otherwise."""
+device-directive policy says otherwise.
+
+A scalar is `local` only if every read of it in an iteration follows an assignment in that same
+iteration on every path (an assignment under an `if` counts only inside that `if`), it is not read
+after the loop before being reassigned (nor at the top of an enclosing loop's next iteration), and
+it is not a dummy argument; otherwise it is carried (or a reduction) and the loop stays serial.
+An `exit` counts only against the loop it leaves.  A call to a `pure`/`elemental` subroutine of
+the same file is analysed through its dummies' intents (`in` reads, `out` writes, `inout` both,
+an undeclared intent as `inout`); any other call is SEQUENTIAL."""
 import re
 import sys
 
 KEYWORDS = {'if', 'then', 'else', 'elseif', 'endif', 'end', 'do', 'enddo', 'cycle', 'and', 'or',
             'not', 'true', 'false', 'abs', 'sqrt', 'max', 'min', 'merge', 'sign', 'atan', 'exp',
-            'log', 'real', 'int', 'nint', 'mod', 'huge', 'tiny', 'epsilon', 'present', 'associated'}
-FORBIDDEN = r'\b(exit|return|goto|stop|print|write|read|open|close)\b'
+            'log', 'real', 'int', 'nint', 'mod', 'huge', 'tiny', 'epsilon', 'present', 'associated',
+            'exit', 'call', 'while', 'select', 'case', 'default', 'concurrent', 'return'}
+FORBIDDEN = r'\b(return|goto|stop|print|write|read|open|close)\b'
+EXIT = r'(?:if\s*\(.*\)\s*)?exit\b'
+ASSIGN = r'(?:if\s*\((.*)\)\s*)?((?:[A-Za-z]\w*%)*[A-Za-z]\w*)(\s*\(([^=]*)\))?\s*=(?!=)\s*(.*)$'
+DESIGNATOR = r'\s*((?:[A-Za-z]\w*%)*[A-Za-z]\w*)\s*(?:\((.*)\))?\s*'
 
 
 def code(l):
@@ -83,21 +98,255 @@ def split_args(s):
     return a
 
 
-def analyse(nest_vars, body, declared_arrays):
+def split_if(st):
+    """('block', cond) for `if (c) then`, ('oneline', cond, stmt) for `if (c) stmt`, else None."""
+    m = re.match(r'if\s*\(', st, re.I)
+    if not m:
+        return None
+    p, d = m.end(), 1
+    q = p
+    while q < len(st) and d:
+        d += {'(': 1, ')': -1}.get(st[q], 0)
+        q += 1
+    rest = st[q:].strip()
+    if rest.lower() == 'then':
+        return 'block', st[p:q - 1]
+    return 'oneline', st[p:q - 1], rest
+
+
+def pure_table(L):
+    """{name: [(dummy, intent), ...]} for every pure/elemental subroutine in the file."""
+    tab, cur, intents, args = {}, None, {}, []
+    for _, st in statements(L):
+        m = re.match(r'((?:(?:pure|elemental|impure|recursive|module)\s+)*)subroutine\s+(\w+)\s*(?:\((.*)\))?\s*$',
+                     st, re.I)
+        if m:
+            pre = m.group(1).lower()
+            cur = m.group(2).lower() if ('pure' in pre.split() or 'elemental' in pre.split()) \
+                and 'impure' not in pre.split() else None
+            args = [a.strip().lower() for a in split_args(m.group(3) or '') if a.strip()]
+            intents = {}
+            continue
+        if cur is None:
+            continue
+        if re.match(r'end\s+subroutine\b', st, re.I):
+            tab[cur] = [(a, intents.get(a, 'inout')) for a in args]
+            cur = None
+            continue
+        if '::' in st:
+            m = re.search(r'intent\s*\(\s*(in\s*out|inout|in|out)\s*\)', st.split('::')[0], re.I)
+            if m:
+                it = re.sub(r'\s', '', m.group(1).lower())
+                for n in split_args(st.split('::', 1)[1]):
+                    intents[n.split('(')[0].split('=')[0].strip().lower()] = it
+    return tab
+
+
+def call_effects(st, tab):
+    """[(actual, intent), ...] for a call to a known pure subroutine, else None."""
+    m = re.match(r'call\s+(\w+)\s*\((.*)\)\s*$', st, re.I)
+    if not m or m.group(1).lower() not in tab:
+        return None
+    dummies = tab[m.group(1).lower()]
+    names = [d for d, _ in dummies]
+    out = []
+    for n, a in enumerate(split_args(m.group(2))):
+        k = re.match(r'\s*(\w+)\s*=(?!=)(.*)$', a)
+        if k:
+            if k.group(1).lower() not in names:
+                return None
+            out.append((k.group(2).strip(), dict(dummies)[k.group(1).lower()]))
+        elif n < len(dummies):
+            out.append((a.strip(), dummies[n][1]))
+        else:
+            return None
+    for a, it in out:
+        if it != 'in' and not re.fullmatch(DESIGNATOR, a):
+            return None
+    return out
+
+
+def flow_reads(stmts, tab, declared):
+    """Scalars read at a point where no assignment in the same pass through `stmts` definitely
+    precedes them.  Block-structured: an assignment inside a `do` counts only until its `enddo`
+    (the loop may not run); one inside an `if`/`select` branch counts after the construct only if
+    every branch, including an `else`/`case default`, assigns it; one under a one-line `if` never
+    counts after that statement.  A branch that ends in `cycle`, `exit` or `return` never reaches the
+    end of the construct, so it does not take part."""
+    stack, reads = [{'kind': 'base', 'cur': set(), 'br': [], 'else': False, 'dead': False}], []
+
+    def defined(x):
+        return any(x in f['cur'] for f in stack)
+
+    def read(text):
+        for b in refs(text)[1]:
+            b = b.lower()
+            if b not in KEYWORDS and not defined(b) and b not in reads:
+                reads.append(b)
+
+    def push(kind, names=()):
+        stack.append({'kind': kind, 'cur': set(names), 'br': [], 'else': False, 'dead': False})
+
+    def branch(is_else):
+        if len(stack) > 1:
+            f = stack[-1]
+            f['br'].append((f['cur'], f['dead']))
+            f['cur'], f['dead'] = set(), False
+            f['else'] = f['else'] or is_else
+
+    def close():
+        if len(stack) > 1:
+            f = stack.pop()
+            live = [c for c, d in f['br'] + [(f['cur'], f['dead'])] if not d]
+            if f['kind'] == 'branch' and f['else'] and live:
+                stack[-1]['cur'] |= set.intersection(*live)
+
+    def one(st, cond):
+        low = st.lower()
+        si = split_if(st)
+        if si and si[0] == 'block':
+            read(si[1])
+            push('branch')
+            return
+        if si:
+            read(si[1])
+            one(si[2], True)
+            return
+        if re.fullmatch(r'(cycle|exit|return)\b.*', low) and not cond:
+            stack[-1]['dead'] = True
+        elif re.match(r'else\s*if\b', low):
+            branch(False)
+            read(st[st.index('(') + 1:st.rindex(')')] if '(' in st else '')
+        elif re.match(r'else\b', low):
+            branch(True)
+        elif re.match(r'(end\s*if|end\s*select|enddo|end\s*do)\b', low):
+            close()
+        elif re.match(r'select\s+case\b', low):
+            read(st[st.index('('):])
+            push('branch')
+            stack[-1]['first'] = True
+        elif re.match(r'case\b', low):
+            if stack[-1].pop('first', False):
+                stack[-1]['cur'], stack[-1]['dead'] = set(), False
+                stack[-1]['else'] = bool(re.match(r'case\s+default\b', low))
+            else:
+                branch(bool(re.match(r'case\s+default\b', low)))
+        elif re.match(r'do\b', low):
+            h = header(st)
+            if h and h[0] == 'concurrent':
+                push('do', h[1])
+                p = st.index('(')
+                d, q = 1, p + 1
+                while q < len(st) and d:
+                    d += {'(': 1, ')': -1}.get(st[q], 0)
+                    q += 1
+                read(re.sub(r'\b\w+\s*=(?!=)', ' ', st[p + 1:q - 1]))
+            elif h:
+                read(h[2])
+                push('do', h[1])
+            else:
+                read(st[2:])
+                push('do')
+        elif re.match(r'call\b', low):
+            eff = call_effects(st, tab)
+            if eff is None:
+                read(st[4:])
+                return
+            for a, it in eff:
+                if it != 'out':
+                    read(a)
+                else:
+                    d = re.fullmatch(DESIGNATOR, a)
+                    if d.group(2):
+                        read(d.group(2))
+            for a, it in eff:
+                if it != 'in':
+                    d = re.fullmatch(DESIGNATOR, a)
+                    t = d.group(1).lower()
+                    if not d.group(2) and '%' not in t and t not in declared and not cond:
+                        stack[-1]['cur'].add(t)
+        else:
+            m = re.match(ASSIGN, st)
+            if m and not m.group(1) and not re.match(r'(if|else|elseif|end|endif|cycle)\b', m.group(2).lower()):
+                read(m.group(5) + ' ' + (m.group(4) or ''))
+                t = m.group(2).lower()
+                if m.group(4) is None and '%' not in t and not cond:
+                    stack[-1]['cur'].add(t)
+            else:
+                read(st)
+
+    for _, st in stmts:
+        one(st, False)
+    return reads
+
+
+def exits_here(body):
+    """Statements of `body` (a loop's body) that would leave that loop with `exit`."""
+    depth, out = 0, []
+    for _, st in body:
+        low = st.lower()
+        if re.match(r'(enddo|end\s*do)\b', low):
+            depth -= 1
+        elif re.match(r'do\b', low):
+            depth += 1
+        elif re.match(EXIT, low):
+            named = re.search(r'\bexit\s+\w', low)
+            if depth == 0 or named:
+                out.append(st)
+    return out
+
+
+def analyse(nest_vars, body, declared_arrays, tab):
     lv = [v.lower() for v in nest_vars]
     alias = {}        # scalar -> loop var it is an affine shift of (k = kstart + kk - 1)
-    scalars_set, scalars_read_first, reasons = [], [], []
+    scalars_set, reasons = [], []
     writes, reads = {}, {}
+    for st in exits_here(body):
+        reasons.append('exit: ' + st[:50])
     for _, st in body:
         low = st.lower()
         if re.search(FORBIDDEN, low):
             reasons.append('forbidden statement: ' + st[:50])
-        if re.match(r'call\b', low):
-            reasons.append('call (only pure/elemental allowed; check by hand): ' + st[:50])
         if re.match(r'(do|enddo|end do)\b', low):
             reasons.append('inner loop: ' + st[:50])
             continue
-        m = re.match(r'(?:if\s*\((.*)\)\s*)?((?:[A-Za-z]\w*%)*[A-Za-z]\w*)(\s*\(([^=]*)\))?\s*=(?!=)\s*(.*)$', st)
+        si = split_if(st)
+        cst = si[2] if si and si[0] == 'oneline' else st
+        if re.match(r'call\b', cst, re.I):
+            eff = call_effects(cst, tab)
+            if eff is None:
+                reasons.append('call (not a pure/elemental subroutine of this file): ' + st[:50])
+                continue
+            text = si[1] if si and si[0] == 'oneline' else ''
+            for a, it in eff:
+                d = re.fullmatch(DESIGNATOR, a)
+                if it != 'out':
+                    text += ' ' + a
+                elif d.group(2):
+                    text += ' ' + d.group(2)
+                if it == 'in':
+                    continue
+                t = d.group(1).lower()
+                if '%' in t and not d.group(2):
+                    reasons.append('writes a derived-type component shared by all iterations: ' + t)
+                elif d.group(2) is not None:
+                    writes.setdefault(t, set()).add(tuple(x.strip().lower() for x in split_args(d.group(2))))
+                elif t in declared_arrays:
+                    reasons.append('whole-array write to %s by %s' % (t, cst[:40]))
+                else:
+                    if t in lv:
+                        reasons.append('assigns a loop index')
+                    if t not in scalars_set:
+                        scalars_set.append(t)
+            arr, _ = refs(text)
+            for name, args in arr:
+                if name.lower() in declared_arrays or '%' in name:
+                    reads.setdefault(name.lower(), set()).add(tuple(x.lower() for x in args))
+            for b in refs(text)[1]:
+                if b.lower() in declared_arrays and b.lower() in writes:
+                    reasons.append('whole-array reference to written %s' % b.lower())
+            continue
+        m = re.match(ASSIGN, st)
         cond_and_rhs = st
         if m and not re.match(r'(if|else|elseif|end|endif|cycle)\b', m.group(2).lower()):
             tgt, idx, rhs = m.group(2), m.group(4), m.group(5)
@@ -120,13 +369,8 @@ def analyse(nest_vars, body, declared_arrays):
         for name, args in arr:
             if name.lower() in declared_arrays or '%' in name:
                 reads.setdefault(name.lower(), set()).add(tuple(a.lower() for a in args))
-        for b in bare:
-            b = b.lower()
-            if b in KEYWORDS or b in lv:
-                continue
-            if b not in scalars_set and b not in scalars_read_first:
-                scalars_read_first.append(b)
-    carried = [s for s in scalars_set if s in scalars_read_first and s not in alias]
+    unassigned = flow_reads(body, tab, declared_arrays)
+    carried = [s for s in scalars_set if s in unassigned and s not in alias]
     if carried:
         reasons.append('scalar read before assignment (carried): ' + ', '.join(carried))
 
@@ -149,12 +393,12 @@ def analyse(nest_vars, body, declared_arrays):
                 if canon(r) != ct:
                     reasons.append('%s written at %s but read at %s' % (a, t, r))
     if reasons:
-        return 'SEQUENTIAL', reasons
+        return 'SEQUENTIAL', reasons, []
     local = [s for s in scalars_set if s not in lv]
     if reduction:
         return 'REDUCTION', ['accumulates %s over %s' % (', '.join(reduction), lv[0]),
-                             'local: ' + (', '.join(local) or '-')]
-    return 'MAP', ['local: ' + (', '.join(local) or '-')]
+                             'local: ' + (', '.join(local) or '-')], local
+    return 'MAP', ['local: ' + (', '.join(local) or '-')], local
 
 
 
@@ -193,7 +437,7 @@ def loop_end(sts, t):
     raise ValueError('unclosed loop at statement %d' % t)
 
 
-def level(var, step, body):
+def level(var, step, body, tab, declared):
     """Can the serial loop over `var` become `do concurrent` with `body` (inner loops included)
     unchanged?  Every array the body writes must take `var` as a bare subscript at one fixed
     position in every reference to it, so distinct iterations touch disjoint elements."""
@@ -201,19 +445,53 @@ def level(var, step, body):
     reasons = []
     if step is not None:
         reasons.append('loop step ' + step)
-    scalars_set, read_first, scoped, inner = [], [], set(), []
+    for st in exits_here(body):
+        reasons.append('exit: ' + st[:50])
+    scalars_set, scoped, inner = [], set(), []
     written, allrefs, bare_names = set(), [], set()
+
+    def note_scalar(t):
+        if t == v:
+            reasons.append('assigns the loop index')
+        if t not in scalars_set:
+            scalars_set.append(t)
+
     for n, (_, st) in enumerate(body):
         low = st.lower()
         if re.search(FORBIDDEN, low):
             reasons.append('forbidden statement: ' + st[:50])
-        if re.match(r'call\b', low):
-            reasons.append('call (only pure/elemental allowed; check by hand): ' + st[:50])
         if re.match(r'(enddo|end\s*do)\b', low):
             continue
+        si = split_if(st)
+        cst = si[2] if si and si[0] == 'oneline' else st
         h = header(st)
         text = st
-        if h:
+        if re.match(r'call\b', cst, re.I):
+            eff = call_effects(cst, tab)
+            if eff is None:
+                reasons.append('call (not a pure/elemental subroutine of this file): ' + st[:50])
+                continue
+            text = si[1] if si and si[0] == 'oneline' else ''
+            for a, it in eff:
+                d = re.fullmatch(DESIGNATOR, a)
+                if it != 'out':
+                    text += ' ' + a
+                elif d.group(2):
+                    text += ' ' + d.group(2)
+                if it == 'in':
+                    continue
+                t = d.group(1).lower()
+                if '%' in t and not d.group(2):
+                    reasons.append('writes a derived-type component shared by all iterations: ' + t)
+                elif d.group(2) is not None:
+                    written.add(t)
+                    allrefs.append((t, tuple(x.strip().lower() for x in split_args(d.group(2)))))
+                elif t in declared:
+                    written.add(t)
+                    bare_names.add(t)
+                else:
+                    note_scalar(t)
+        elif h:
             kind, names, bounds, _ = h
             text = bounds
             if kind == 'concurrent':
@@ -225,29 +503,14 @@ def level(var, step, body):
                     else:
                         inner.append((n, x))   # local, unless that inner loop is converted too
         else:
-            m = re.match(r'(?:if\s*\((.*)\)\s*)?((?:[A-Za-z]\w*%)*[A-Za-z]\w*)(\s*\(([^=]*)\))?\s*=(?!=)\s*(.*)$', st)
+            m = re.match(ASSIGN, st)
             if m and not re.match(r'(if|else|elseif|end|endif|cycle)\b', m.group(2).lower()):
                 tgt, idx, rhs = m.group(2), m.group(4), m.group(5)
                 text = (m.group(1) or '') + ' ' + rhs + ' ' + (idx or '')
                 if idx is None and '%' in tgt:
                     reasons.append('writes a derived-type component shared by all iterations: ' + tgt)
                 elif idx is None:
-                    t = tgt.lower()
-                    if t == v:
-                        reasons.append('assigns the loop index')
-                    # the right-hand side is read before the assignment happens
-                    arr, bare = refs(text)
-                    for name, args in arr:
-                        allrefs.append((name.lower(), tuple(a.lower() for a in args)))
-                    for b in bare:
-                        b = b.lower()
-                        if b not in KEYWORDS and b != v and b not in scoped and b not in scalars_set \
-                                and b not in read_first and b not in [x for _, x in inner]:
-                            read_first.append(b)
-                    bare_names.update(x.lower() for x in bare)
-                    if t not in scalars_set:
-                        scalars_set.append(t)
-                    continue
+                    note_scalar(tgt.lower())
                 else:
                     written.add(tgt.lower())
                     allrefs.append((tgt.lower(), tuple(a.strip().lower() for a in split_args(idx))))
@@ -255,13 +518,8 @@ def level(var, step, body):
         for name, args in arr:
             allrefs.append((name.lower(), tuple(a.lower() for a in args)))
         bare_names.update(x.lower() for x in bare)
-        for b in bare:
-            b = b.lower()
-            if b in KEYWORDS or b == v or b in scoped or b in [x for _, x in inner]:
-                continue
-            if b not in scalars_set and b not in read_first:
-                read_first.append(b)
-    carried = [x for x in dict.fromkeys(scalars_set + [x for _, x in inner]) if x in read_first]
+    unassigned = flow_reads(body, tab, declared)
+    carried = [x for x in dict.fromkeys(scalars_set + [x for _, x in inner]) if x in unassigned and x != v]
     if carried:
         reasons.append('scalar read before assignment (carried): ' + ', '.join(carried))
     pos = {}
@@ -274,7 +532,7 @@ def level(var, step, body):
             reasons.append('%s%s does not take %s as one bare subscript' % (a, t, v))
         elif pos.setdefault(a, at[0]) != at[0]:
             reasons.append('%s%s takes %s at another position' % (a, t, v))
-    for a in written & bare_names:
+    for a in sorted(written & bare_names):
         reasons.append('whole-array reference to written %s' % a)
     return list(dict.fromkeys(reasons)), [x for x in scalars_set if x != v and x not in scoped], inner
 
@@ -283,9 +541,34 @@ def h_var(st):
     return header(st)[1][0]
 
 
+def directive(lines, drop_omp):
+    """True if a directive in `lines` keeps the loop serial."""
+    for x in lines:
+        if re.match(r'\s*!\$acc\b', x, re.I):
+            return True
+        if re.match(r'\s*!\$omp\b', x, re.I) and (not drop_omp or re.search(r'\btarget\b', x, re.I)):
+            return True
+    return False
+
+
+def live_after(sts, start, end, names, dummies, tab, declared):
+    """Of `names` (scalars assigned in the loop sts[start..end]), those whose value can be read after
+    it: after the loop before a definite reassignment, at the top of the next iteration of an
+    enclosing loop, or by the caller (dummy arguments)."""
+    reads = flow_reads(sts[end + 1:], tab, declared)
+    for t0 in range(start):
+        if re.match(r'do\b', sts[t0][1], re.I) and loop_end(sts, t0) > end:
+            reads += flow_reads(sts[t0 + 1:start], tab, declared)
+            break
+    return [x for x in names if x in reads or x in dummies]
+
+
 def main():
-    path, names = sys.argv[1], [n.lower() for n in sys.argv[2].split(',')]
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    drop_omp = '--drop-omp' in sys.argv[1:]
+    path, names = args[0], [n.lower() for n in args[1].split(',')]
     L = open(path).read().split('\n')
+    tab = pure_table(L)
     i = 0
     while i < len(L):
         m = re.match(r'\s*(?:pure\s+|elemental\s+)*subroutine\s+(\w+)', code(L[i]), re.I)
@@ -305,6 +588,8 @@ def main():
                     names_ = [n.split('(')[0].strip().lower() for n in split_args(rhs) if '(' in n]
                 declared.update(names_)
         sts = statements(sub)
+        hd = re.match(r'.*?subroutine\s+\w+\s*\((.*)\)', sts[0][1], re.I)
+        dummies = {a.strip().lower() for a in split_args(hd.group(1))} if hd else set()
         covered, serial_idx = set(), set()
         k = 0
         while k < len(sts):
@@ -327,13 +612,18 @@ def main():
                 b += 1
             body = sts[j:b - len(nest)] if all(re.match(r'(enddo|end do)', sts[x][1], re.I)
                                                for x in range(b - len(nest), b)) else sts[j:b - 1]
-            kind, why = analyse(nest, body, declared)
+            kind, why, local = analyse(nest, body, declared, tab)
+            if kind != 'SEQUENTIAL':
+                live = live_after(sts, k, b - 1, local, dummies, tab, declared)
+                if live:
+                    kind, why = 'SEQUENTIAL', ['scalar live after the loop (carried, or a reduction): '
+                                               + ', '.join(live)]
             last = sts[b - 1][0]
             before = ln - 1
             while before >= 0 and not sub[before].strip():
                 before -= 1
             span = sub[max(before, 0):last + 1]
-            if any(re.match(r'\s*!\$(omp|acc)\b', x, re.I) for x in span):
+            if directive(span, drop_omp):
                 kind, why = 'SEQUENTIAL', ['OpenMP/OpenACC directive on or in the nest: apply the '
                                            "plan's device-directive policy"] + (why if kind == 'SEQUENTIAL' else [])
             print('%-26s line %5d  %-11s do %-18s %s' % (m.group(1), s + ln + 1, kind, ','.join(nest),
@@ -349,11 +639,15 @@ def main():
             if t in covered or not h or h[0] != 'serial':
                 continue
             end = loop_end(sts, t)
-            why, local, inner = level(h[1][0], h[3], sts[t + 1:end])
+            why, local, inner = level(h[1][0], h[3], sts[t + 1:end], tab, declared)
+            if not why:
+                live = live_after(sts, t, end, local + [x for _, x in inner], dummies, tab, declared)
+                if live:
+                    why = ['scalar live after the loop (carried, or a reduction): ' + ', '.join(live)]
             before = ln - 1
             while before >= 0 and not sub[before].strip():
                 before -= 1
-            if any(re.match(r'\s*!\$(omp|acc)\b', x, re.I) for x in sub[max(before, 0):sts[end][0] + 1]):
+            if directive(sub[max(before, 0):sts[end][0] + 1], drop_omp):
                 why = ["OpenMP/OpenACC directive on or in the loop: apply the plan's device-directive policy"] + why
             verdict[t] = (end, not why, why, local, [(t + 1 + n, x) for n, x in inner])
         for t, (end, ok, why, local, inner) in sorted(verdict.items()):
