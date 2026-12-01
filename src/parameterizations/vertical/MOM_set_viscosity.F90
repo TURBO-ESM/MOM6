@@ -1340,20 +1340,20 @@ subroutine set_viscous_BBL_TR(u_a, v_a, h_a, dz_a, tv_a, visc_a, G, GV, US, CS, 
 
         ! Determine the normalized open length (L) at each interface.
         if (crv == 0.0) then
-          call find_L_open_uniform_slope(vol_below, Dp, Dm, L, GV)
+          call find_L_open_uniform_slope(vol_below, Dp, Dm, L, GV%ke)
         elseif (crv > 0.0) then
           if (CS%concave_trigonometric_L) then
-            call find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, GV)
+            call find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, GV%ke)
           else
-            call find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, GV)
+            call find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, GV%ke)
             if (debug) then
               ! The tests in this block reveal that the iterative and trigonometric solutions are
               ! mathematically equivalent, but in some cases the iterative solution is consistent
               ! at roundoff, but that the trigonmetric solutions have errors that can be several
               ! orders of magnitude larger in some cases.
-              call find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L_trig, GV)
-              call test_L_open_concave(vol_below, D_vel, Dp, Dm, L_trig, vol_err_trig, GV)
-              call test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err_iter, GV)
+              call find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L_trig, GV%ke)
+              call test_L_open_concave(vol_below, D_vel, Dp, Dm, L_trig, vol_err_trig, GV%ke)
+              call test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err_iter, GV%ke)
               max_dL_trig_itt = 0.0 ; max_norm_err_trig = 0.0 ; max_norm_err_iter = 0.0
               norm_err_trig(:) = 0.0 ; norm_err_iter(:) = 0.0
               do K=1,nz+1
@@ -1373,7 +1373,8 @@ subroutine set_viscous_BBL_TR(u_a, v_a, h_a, dz_a, tv_a, visc_a, G, GV, US, CS, 
             endif
           endif
         else ! crv < 0.0
-          call find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
+          call find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV%ke, GV%Angstrom_Z, &
+                                  GV%dZ_subroundoff, US%Z_to_m, CS%answer_date)
         endif ! end of crv<0 cases.
 
         ! Determine the Rayleigh drag contributions.
@@ -1519,15 +1520,15 @@ end subroutine set_viscous_BBL_TR
 
 !> Determine the normalized open length of each interface, given the edge depths and normalized
 !! volumes below each interface.
-pure subroutine find_L_open_uniform_slope(vol_below, Dp, Dm, L, GV)
-  type(verticalGrid_type),     intent(in)  :: GV   !< The ocean's vertical grid structure.
-  real, dimension(SZK_(GV)+1), intent(in)  :: vol_below !< The volume below each interface, normalized by
+pure subroutine find_L_open_uniform_slope(vol_below, Dp, Dm, L, ke)
+  integer,                     intent(in)  :: ke   !< The number of layers/levels in the vertical
+  real, dimension(ke+1),       intent(in)  :: vol_below !< The volume below each interface, normalized by
                                                    !! the full horizontal area of a velocity cell [Z ~> m]
   real,                        intent(in)  :: Dp   !< The larger of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
   real,                        intent(in)  :: Dm   !< The smaller of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
-  real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
+  real, dimension(ke+1),       intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
 
   ! Local variables
@@ -1536,7 +1537,7 @@ pure subroutine find_L_open_uniform_slope(vol_below, Dp, Dm, L, GV)
   real :: Vol_open  ! The cell volume above which it is open [Z ~> m].
   integer :: K, nz
 
-  nz = GV%ke
+  nz = ke
 
   slope = abs(Dp - Dm)
   if (slope == 0.0) then
@@ -1559,16 +1560,16 @@ end subroutine find_L_open_uniform_slope
 
 !> Determine the normalized open length of each interface for concave bathymetry (from the ocean perspective)
 !! using trigonometric expressions.   In this case there can be two separate open regions.
-pure subroutine find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, GV)
-  type(verticalGrid_type),     intent(in)  :: GV   !< The ocean's vertical grid structure.
-  real, dimension(SZK_(GV)+1), intent(in)  :: vol_below !< The volume below each interface, normalized by
+pure subroutine find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, ke)
+  integer,                     intent(in)  :: ke   !< The number of layers/levels in the vertical
+  real, dimension(ke+1),       intent(in)  :: vol_below !< The volume below each interface, normalized by
                                                    !! the full horizontal area of a velocity cell [Z ~> m]
   real,                        intent(in)  :: D_vel !< The average bottom depth at a velocity point [Z ~> m]
   real,                        intent(in)  :: Dp   !< The larger of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
   real,                        intent(in)  :: Dm   !< The smaller of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
-  real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
+  real, dimension(ke+1),       intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
 
   ! Local variables
@@ -1592,7 +1593,7 @@ pure subroutine find_L_open_concave_trigonometric(vol_below, D_vel, Dp, Dm, L, G
   real, parameter :: C2pi_3 = 8.0*atan(1.0)/3.0  ! An irrational constant, 2/3 pi. [nondim]
   integer :: K, nz
 
-  nz = GV%ke
+  nz = ke
 
   ! Each cell extends from x=-1/2 to 1/2, and has a topography
   ! given by D(x) = crv*x^2 + slope*x + D_vel - crv/12.
@@ -1652,16 +1653,16 @@ end subroutine find_L_open_concave_trigonometric
 
 !> Determine the normalized open length of each interface for concave bathymetry (from the ocean perspective) using
 !! iterative methods to solve the relevant cubic equations.   In this case there can be two separate open regions.
-pure subroutine find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, GV)
-  type(verticalGrid_type),     intent(in)  :: GV   !< The ocean's vertical grid structure.
-  real, dimension(SZK_(GV)+1), intent(in)  :: vol_below !< The volume below each interface, normalized by
+pure subroutine find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, ke)
+  integer,                     intent(in)  :: ke   !< The number of layers/levels in the vertical
+  real, dimension(ke+1),       intent(in)  :: vol_below !< The volume below each interface, normalized by
                                                    !! the full horizontal area of a velocity cell [Z ~> m]
   real,                        intent(in)  :: D_vel !< The average bottom depth at a velocity point [Z ~> m]
   real,                        intent(in)  :: Dp   !< The larger of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
   real,                        intent(in)  :: Dm   !< The smaller of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
-  real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
+  real, dimension(ke+1),       intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
 
   ! Local variables
@@ -1712,7 +1713,7 @@ pure subroutine find_L_open_concave_iterative(vol_below, D_vel, Dp, Dm, L, GV)
   integer :: K, nz, itt
   integer, parameter :: max_itt = 10
 
-  nz = GV%ke
+  nz = ke
 
   ! Each cell extends from x=-1/2 to 1/2, and has a topography
   ! given by D(x) = crv*x^2 + slope*x + D_vel - crv/12.
@@ -1977,18 +1978,18 @@ end subroutine find_L_open_concave_iterative
 
 !> Test the validity the normalized open lengths of each interface for concave bathymetry (from the ocean perspective)
 !! by evaluating and returing the relevant cubic equations.
-pure subroutine test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err, GV)
-  type(verticalGrid_type),     intent(in)  :: GV   !< The ocean's vertical grid structure.
-  real, dimension(SZK_(GV)+1), intent(in)  :: vol_below !< The volume below each interface, normalized by
+pure subroutine test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err, ke)
+  integer,                     intent(in)  :: ke   !< The number of layers/levels in the vertical
+  real, dimension(ke+1),       intent(in)  :: vol_below !< The volume below each interface, normalized by
                                                    !! the full horizontal area of a velocity cell [Z ~> m]
   real,                        intent(in)  :: D_vel !< The average bottom depth at a velocity point [Z ~> m]
   real,                        intent(in)  :: Dp   !< The larger of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
   real,                        intent(in)  :: Dm   !< The smaller of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
-  real, dimension(SZK_(GV)+1), intent(in)  :: L    !< The fraction of the full cell width that is open at
+  real, dimension(ke+1),       intent(in)  :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
-  real, dimension(SZK_(GV)+1), intent(out) :: vol_err !< The difference between vol_below and the
+  real, dimension(ke+1),       intent(out) :: vol_err !< The difference between vol_below and the
                                                    !! value obtained from using L in the cubic equation [Z ~> m]
 
   ! Local variables
@@ -2014,7 +2015,7 @@ pure subroutine test_L_open_concave(vol_below, D_vel, Dp, Dm, L, vol_err, GV)
   real, parameter :: C1_3 = 1.0 / 3.0, C1_12 = 1.0 / 12.0 ! Rational constants [nondim]
   integer :: K, nz
 
-  nz = GV%ke
+  nz = ke
 
   ! Each cell extends from x=-1/2 to 1/2, and has a topography
   ! given by D(x) = crv*x^2 + slope*x + D_vel - crv/12.
@@ -2058,20 +2059,27 @@ end subroutine test_L_open_concave
 !> Determine the normalized open length of each interface for convex bathymetry (from the ocean
 !! perspective) using Newton's method iterations.  In this case there is a single open region
 !! with the minimum depth at one edge of the cell.
-pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
-  type(verticalGrid_type),     intent(in)  :: GV   !< The ocean's vertical grid structure.
-  real, dimension(SZK_(GV)+1), intent(in)  :: vol_below  !< The volume below each interface, normalized by
+pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, ke, Angstrom_Z, dZ_subroundoff, Z_to_m, answer_date)
+  integer,                     intent(in)  :: ke   !< The number of layers/levels in the vertical
+  real,    intent(in)  :: Angstrom_Z !< A one-Angstrom thickness in the model depth units [Z ~> m].
+  real,    intent(in)  :: dZ_subroundoff !< A thickness in height units that is so small that it can be added to a
+                                         !! vertical distance of Angstrom_Z or 1e-17 m without changing it at the bit
+                                         !! level [Z ~> m].  This is the height equivalent of H_subroundoff.
+  real, dimension(ke+1),       intent(in)  :: vol_below  !< The volume below each interface, normalized by
                                                    !! the full horizontal area of a velocity cell [Z ~> m]
   real,                        intent(in)  :: D_vel !< The average bottom depth at a velocity point [Z ~> m]
   real,                        intent(in)  :: Dp   !< The larger of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
   real,                        intent(in)  :: Dm   !< The smaller of the two depths at the edge
                                                    !! of a velocity cell [Z ~> m]
-  real, dimension(SZK_(GV)+1), intent(out) :: L    !< The fraction of the full cell width that is open at
+  real, dimension(ke+1),       intent(out) :: L    !< The fraction of the full cell width that is open at
                                                    !! the depth of each interface [nondim]
-  type(unit_scale_type),       intent(in)  :: US   !< A dimensional unit scaling type
-  type(BBL_opts_CS),           intent(in)  :: CS   !< The control structure returned by a previous
-                                                   !! call to set_visc_init.
+  real,    intent(in)  :: Z_to_m !< A constant that translates distances in the units of depth to meters
+                                 !! [m Z-1 ~> 1]
+  integer, intent(in)  :: answer_date !< The vintage of the order of arithmetic and expressions in the set
+                                      !! viscosity calculations.  Values below 20190101 recover the answers
+                                      !! from the end of 2018, while higher values use updated and more robust
+                                      !! forms of the same expressions.
 
   ! Local variables
   real :: crv              ! crv is the curvature of the bottom depth across a
@@ -2106,7 +2114,7 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
   integer :: K, nz, itt
   integer, parameter:: maxitt = 20
 
-  nz = GV%ke
+  nz = ke
 
   ! Each cell extends from x=-1/2 to 1/2, and has a topography
   ! given by D(x) = crv*x^2 + slope*x + D_vel - crv/12.
@@ -2117,7 +2125,7 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
   ! equation that is solved for L changes because there is a direct solution.
   Vol_open = D_vel - Dm
   if (slope >= -crv) then
-    Iapb = 1.0e30*US%Z_to_m ; if (slope+crv /= 0.0) Iapb = 1.0/(crv+slope)
+    Iapb = 1.0e30*Z_to_m ; if (slope+crv /= 0.0) Iapb = 1.0/(crv+slope)
     Vol_direct = 0.0 ; L_direct = 0.0 ; C24_crv = 0.0
   else
     C24_crv = 24.0/crv ; Iapb = 1.0/(crv+slope)
@@ -2126,7 +2134,7 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
   endif
   Ibma_2 = 2.0 / (slope - crv)
 
-  if (CS%answer_date < 20190101) Vol_quit = (0.9*GV%Angstrom_Z + GV%dZ_subroundoff)
+  if (answer_date < 20190101) Vol_quit = (0.9*Angstrom_Z + dZ_subroundoff)
 
   L(nz+1) = 0.0 ; Vol_err = 0.0
   ! Determine the normalized open length (L) at each interface.
@@ -2134,7 +2142,7 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
     if (vol_below(K) >= Vol_open) then
       L(K) = 1.0
     elseif (vol_below(K) <= Vol_direct) then
-      if (CS%answer_date < 20260501) then
+      if (answer_date < 20260501) then
         L(K) = (-0.25*C24_crv*vol_below(K))**C1_3
       else
         L(K) = cuberoot(-0.25*C24_crv*vol_below(K))
@@ -2160,17 +2168,17 @@ pure subroutine find_L_open_convex(vol_below, D_vel, Dp, Dm, L, GV, US, CS)
 
       use_L0 = .false.
       do_one_L_iter = .false.
-      if (CS%answer_date < 20190101) then
-        curv_tol = GV%Angstrom_Z*dV_dL2**2 &
-                   * (0.25 * dV_dL2 * GV%Angstrom_Z - crv * L0 * dVol)
+      if (answer_date < 20190101) then
+        curv_tol = Angstrom_Z*dV_dL2**2 &
+                   * (0.25 * dV_dL2 * Angstrom_Z - crv * L0 * dVol)
         do_one_L_iter = (crv * crv * dVol**3) < curv_tol
       else
         ! The following code is more robust when GV%Angstrom_H=0, but
         ! it changes answers.
         use_L0 = (dVol <= 0.)
 
-        Vol_tol = max(0.5 * GV%Angstrom_Z + GV%dZ_subroundoff, 1e-14 * vol_below(K))
-        Vol_quit = max(0.9 * GV%Angstrom_Z + GV%dZ_subroundoff, 1e-14 * vol_below(K))
+        Vol_tol = max(0.5 * Angstrom_Z + dZ_subroundoff, 1e-14 * vol_below(K))
+        Vol_quit = max(0.9 * Angstrom_Z + dZ_subroundoff, 1e-14 * vol_below(K))
 
         curv_tol = Vol_tol * dV_dL2**2 &
                    * (dV_dL2 * Vol_tol - 2.0 * crv * L0 * dVol)
