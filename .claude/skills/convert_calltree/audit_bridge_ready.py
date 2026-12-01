@@ -31,6 +31,7 @@ Checks, per Phase 3 target:
      Fortran-only call left in place (deferred), which the C++ aborts on when its option is set,
      so the pointer crosses as an opaque c_ptr like OBC (PressureForce's SAL_CSp -> calc_SAL);
   2. no Fortran-only work in the body (diagnostics, halo passes incl. pass_var/pass_vector,
+     except hchksum/uvchksum under a `debug` condition, accepted as debug-only (PressureForce 1e),
      checksums, reporting, any --forbid call, %alloc/%free/%rebound of a dummy or a component of one
      (local scratch containers are allowed),
      MOM_error, I/O, G%/GV%/US% references, SZ*_ macros, container %alloc/%free);
@@ -324,7 +325,21 @@ for t in TARGETS:
     if box_pos != list(range(len(box_pos))):
         bad_args.append((','.join(dts[k][0] for k in box_pos),
                          'Box_t dummies not leading (at %s)' % ','.join(str(k + 1) for k in box_pos)))
-    body = '\n'.join(stmts(s)[1:])
+    # hchksum/uvchksum under a `debug` condition are accepted debug-only calls (PressureForce Step 1e,
+    # user 2026-11-25): the C++ omits them until it has a checksum of its own.
+    kept, conds = [], []
+    for l in stmts(s)[1:]:
+        for st in [x.strip() for x in l.split(';')]:
+            low = st.lower()
+            m = re.match(r'if\s*\((.*)\)\s*then$', low)
+            if m: conds.append(m.group(1))
+            elif re.match(r'end\s*if\b', low) and conds: conds.pop()
+            one = re.match(r'if\s*\((.*?)\)\s*call\s+(hchksum|uvchksum)\b', low)
+            if (re.match(r'call\s+(hchksum|uvchksum)\b', low) and any(re.search(r'\bdebug\b', c) for c in conds)) \
+                    or (one and re.search(r'\bdebug\b', one.group(1))):
+                continue
+            kept.append(st)
+    body = '\n'.join(kept)
     code = '\n'.join(l for l in body.split('\n') if not l.lstrip().startswith('!$'))
     bad_body = sorted(set(re.findall(FORBIDDEN, code)))
     bad_body += sorted(set('%s%%' % x for x in re.findall(r'(?<![%\w])(G|GV|US)%\w+', code)))
