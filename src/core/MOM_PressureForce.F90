@@ -241,7 +241,8 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
-      call PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, Gcore, &
+      call PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G%Domain, G%Z_ref, G%Domain%symmetric, &
+                                  G%HI%turns, US%RL2_T2_to_Pa, US%R_to_kg_m3, US%Z_to_m, Gcore, &
                                   CS%PressureForce_FV%PF_vgrid_consts_CS, &
                                   CS%PressureForce_FV%PF_FV_opts_CS, &
                                   sal_opts, CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal_a, &
@@ -254,7 +255,8 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
                   (.not.GV%semi_Boussinesq))) &
           now = tidal_forcing_time(CS%PressureForce_FV%Time, US, CS%PressureForce_FV%tides_CSp)
       endif
-      call PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
+      call PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, G%Domain, G%Z_ref, &
+                                     G%Domain%symmetric, G%HI%turns, US%L_T_to_m_s, US%RL2_T2_to_Pa, US%Z_to_m, &
                                      CS%PressureForce_FV%PF_vgrid_consts_CS, &
                                      CS%PressureForce_FV%PF_FV_opts_CS, &
                                      sal_opts, CS%PressureForce_FV%SAL_CSp, tide_opts, now, &
