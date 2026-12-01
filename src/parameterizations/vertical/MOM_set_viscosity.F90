@@ -849,7 +849,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
       ! Use a one-sided projection of bottom depths at OBC points.
       I = OBC%segment(n)%HI%IsdB ; J = OBC%segment(n)%HI%JsdB
       if (OBC%segment(n)%is_N_or_S .and. (J >= js-1) .and. (J <= je)) then
-        do I = max(is-1,OBC%segment(n)%HI%IsdB), min(ie,OBC%segment(n)%HI%IedB)
+        do concurrent (I=max(is-1,OBC%segment(n)%HI%IsdB):min(ie,OBC%segment(n)%HI%IedB))
           if (OBC%segment(n)%direction == OBC_DIRECTION_N) then
             D_u(I,j+1) = D_u(I,j) ;  mask_u(I,j+1) = 0.0
           elseif (OBC%segment(n)%direction == OBC_DIRECTION_S) then
@@ -857,7 +857,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
           endif
         enddo
       elseif (OBC%segment(n)%is_E_or_W .and. (I >= is-1) .and. (I <= ie)) then
-        do J = max(js-1,OBC%segment(n)%HI%JsdB), min(je,OBC%segment(n)%HI%JedB)
+        do concurrent (J=max(js-1,OBC%segment(n)%HI%JsdB):min(je,OBC%segment(n)%HI%JedB))
           if (OBC%segment(n)%direction == OBC_DIRECTION_E) then
             D_v(i+1,J) = D_v(i,J) ; mask_v(i+1,J) = 0.0
           elseif (OBC%segment(n)%direction == OBC_DIRECTION_W) then
@@ -971,79 +971,77 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
       if (associated(OBC)) then ; if (OBC%number_of_segments > 0) then
         ! Apply a zero gradient projection of thickness across OBC points.
         if (m==1) then
-          do concurrent (I=is:ie, do_i(I,j) .and. (OBC%segnum_u(I,j) /= 0)) &
-              DO_LOCALITY(local(k))
+          do concurrent (I=is:ie, do_i(I,j) .and. (OBC%segnum_u(I,j) /= 0))
             if (OBC%segnum_u(I,j) > 0) then  ! OBC_DIRECTION_E
-              do k=1,nz
+              do concurrent (k=1:nz)
                 h_at_vel(I,j,k) = h(i,j,k) ; h_vel(I,j,k) = h(i,j,k)
                 dz_at_vel(I,j,k) = dz(i,j,k) ; dz_vel(I,j,k) = dz(i,j,k)
               enddo
               if (use_BBL_EOS) then
-                do k=1,nz
+                do concurrent (k=1:nz)
                   T_vel(I,j,k) = T(i,j,k) ; S_vel(I,j,k) = S(i,j,k)
                 enddo
               else
-                do k=1,nkmb
+                do concurrent (k=1:nkmb)
                   Rml_vel(I,j,k) = Rml(i,j,k)
                 enddo
               endif
-              if (associated(SpV_avg)) then ; do k=1,nz
+              if (associated(SpV_avg)) then ; do concurrent (k=1:nz)
                 SpV_vel(I,j,k) = SpV_avg(i,j,k)
               enddo ; endif
             elseif (OBC%segnum_u(I,j) < 0) then  ! OBC_DIRECTION_W
-              do k=1,nz
+              do concurrent (k=1:nz)
                 h_at_vel(I,j,k) = h(i+1,j,k) ; h_vel(I,j,k) = h(i+1,j,k)
                 dz_at_vel(I,j,k) = dz(i+1,j,k) ; dz_vel(I,j,k) = dz(i+1,j,k)
               enddo
               if (use_BBL_EOS) then
-                do k=1,nz
+                do concurrent (k=1:nz)
                   T_vel(I,j,k) = T(i+1,j,k) ; S_vel(I,j,k) = S(i+1,j,k)
                 enddo
               else
-                do k=1,nkmb
+                do concurrent (k=1:nkmb)
                   Rml_vel(I,j,k) = Rml(i+1,j,k)
                 enddo
               endif
-              if (associated(SpV_avg)) then ; do k=1,nz
+              if (associated(SpV_avg)) then ; do concurrent (k=1:nz)
                 SpV_vel(I,j,k) = SpV_avg(i+1,j,k)
               enddo ; endif
             endif
           enddo
         else
-          do concurrent (i=is:ie, do_i(i,j) .and. (OBC%segnum_v(i,J) /= 0)) &
-              DO_LOCALITY(local(k))
+          do concurrent (i=is:ie, do_i(i,j) .and. (OBC%segnum_v(i,J) /= 0))
             if (OBC%segnum_v(i,J) > 0) then  ! OBC_DIRECTION_N
-              do k=1,nz
+              do concurrent (k=1:nz)
                 h_at_vel(i,j,k) = h(i,j,k) ; h_vel(i,j,k) = h(i,j,k)
                 dz_at_vel(i,j,k) = dz(i,j,k) ; dz_vel(i,j,k) = dz(i,j,k)
               enddo
               if (use_BBL_EOS) then
-                do k=1,nz
+                do concurrent (k=1:nz)
                   T_vel(i,j,k) = T(i,j,k) ; S_vel(i,j,k) = S(i,j,k)
                 enddo
               else
-                do k=1,nkmb
+                do concurrent (k=1:nkmb)
                   Rml_vel(i,j,k) = Rml(i,j,k)
                 enddo
               endif
-              if (associated(SpV_avg)) then ; do k=1,nz
+              if (associated(SpV_avg)) then ; do concurrent (k=1:nz)
                 SpV_vel(i,j,k) = SpV_avg(i,j,k)
               enddo ;  endif
             elseif (OBC%segnum_v(i,J) < 0) then  ! OBC_DIRECTION_S
-              do k=1,nz
+              do concurrent (k=1:nz)
                 h_at_vel(i,j,k) = h(i,j+1,k) ; h_vel(i,j,k) = h(i,j+1,k)
                 dz_at_vel(i,j,k) = dz(i,j+1,k) ; dz_vel(i,j,k) = dz(i,j+1,k)
               enddo
               if (use_BBL_EOS) then
-                do k=1,nz
+                do concurrent (k=1:nz)
                   T_vel(i,j,k) = T(i,j+1,k) ; S_vel(i,j,k) = S(i,j+1,k)
                 enddo
               else
-                do k=1,nkmb
+                do concurrent (k=1:nkmb)
                   Rml_vel(i,j,k) = Rml(i,j+1,k)
                 enddo
               endif
-              if (associated(SpV_avg)) then ; do k=1,nz
+              if (associated(SpV_avg)) then ; do concurrent (k=1:nz)
                 SpV_vel(i,j,k) = SpV_avg(i,j+1,k)
               enddo ; endif
             endif
@@ -2646,7 +2644,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
           do_any = .false.
           if (use_EOS .and. (k==nkml+1)) then
             ! Find dRho/dT and dRho_dS.
-            do I=Isq,Ieq
+            do concurrent (I=Isq:Ieq) DO_LOCALITY(local(k2, I_2hlay))
               press(I) = (H_to_RZ*g_Earth) * htot(I)
               if (associated(p_surf)) press(I) = press(I) + 0.5*(p_surf(i,j)+p_surf(i+1,j))
               k2 = max(1,nkml)
@@ -2705,7 +2703,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
           if (.not.do_any) exit ! All columns are done.
         endif
 
-        do I=Isq,Ieq ; if (do_i(I)) then
+        do concurrent (I=Isq:Ieq) ; if (do_i(I)) then
           htot(I) = htot(I) + 0.5 * (h(i,j,k) + h(i+1,j,k))
           uhtot(I) = uhtot(I) + 0.5 * (h(i,j,k) + h(i+1,j,k)) * u(I,j,k)
           vhtot(I) = vhtot(I) + 0.25 * ((h(i,j,k) * (v(i,J,k) + v(i,J-1,k))) + &
@@ -2719,7 +2717,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
         endif ; enddo
       enddo ; endif
 
-      if (do_any) then ; do I=Isq,Ieq ; if (do_i(I)) then
+      if (do_any) then ; do concurrent (I=Isq:Ieq) ; if (do_i(I)) then
         nkml_visc_u(I,j) = k_massive(I)
       endif ; enddo ; endif
     endif ! dynamic_viscous_ML
@@ -2762,7 +2760,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
           do_any = .false.
           if (use_EOS .and. (k==nkml+1)) then
             ! Find dRho/dT and dRho_dS.
-            do i=is,ie
+            do concurrent (i=is:ie) DO_LOCALITY(local(k2, I_2hlay))
               press(i) = (H_to_RZ * g_Earth) * htot(i)
               if (associated(p_surf)) press(i) = press(i) + 0.5*(p_surf(i,j)+p_surf(i,j+1))
               k2 = max(1,nkml)
@@ -2821,7 +2819,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
           if (.not.do_any) exit ! All columns are done.
         endif
 
-        do i=is,ie ; if (do_i(i)) then
+        do concurrent (i=is:ie) ; if (do_i(i)) then
           htot(i) = htot(i) + 0.5 * (h(i,J,k) + h(i,j+1,k))
           vhtot(i) = vhtot(i) + 0.5 * (h(i,j,k) + h(i,j+1,k)) * v(i,J,k)
           uhtot(i) = uhtot(i) + 0.25 * ((h(i,j,k) * (u(I-1,j,k) + u(I,j,k))) + &
@@ -2835,7 +2833,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
         endif ; enddo
       enddo ; endif
 
-      if (do_any) then ; do i=is,ie ; if (do_i(i)) then
+      if (do_any) then ; do concurrent (i=is:ie) ; if (do_i(i)) then
         nkml_visc_v(i,J) = k_massive(i)
       endif ; enddo ; endif
 
