@@ -26,6 +26,7 @@ use MOM_file_parser,   only : get_param, log_param, log_version, param_file_type
 use MOM_file_parser,   only : openParameterBlock, closeParameterBlock
 use MOM_forcing_type,  only : forcing, mech_forcing, find_ustar
 use MOM_grid,          only : ocean_grid_type
+use MOM_grid_containers, only : grid_core_type, grid_core
 use MOM_hor_index,     only : hor_index_type
 use MOM_interface_heights, only : thickness_to_dz
 use MOM_intrinsic_functions, only : cuberoot
@@ -40,6 +41,7 @@ use MOM_unit_scaling,  only : unit_scale_type
 use MOM_variables,     only : thermo_var_ptrs, vertvisc_type, porous_barrier_type
 use MOM_verticalGrid,  only : verticalGrid_type, get_thickness_units
 use iso_c_binding,     only : c_bool, c_double, c_int
+use box_mod,           only : Box_t
 use array_mod,         only : RealArray_t, RealArray_C
 use turbotmp_helperF,  only : io_recorder
 
@@ -2349,6 +2351,9 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_ML_TR
   type(set_visc_tv_type) :: tv_a ! Copies of the thermo_var_ptrs fields used by set_viscous_ML_TR
   type(RealArray_t) :: u_a, v_a, h_a, U_star_2d_a
+  type(grid_core_type), pointer :: Gcore ! Persistent copies of the core ocean grid fields
+  type(Box_t) :: bxH0  ! The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t) :: bxQ0  ! The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
          "Module must be initialized before it is used.")
@@ -2374,8 +2379,14 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   call tv_a%build_from(tv)
   call forces_a%build_from(forces)
   call visc_a%build_from(visc)
-  call set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, G, GV, US, CS%ML_opts_CS, &
-                         CS%set_visc_consts_CS)
+  Gcore => grid_core(G)
+  call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
+  call bxH0%set(idxS=[G%isc,G%jsc,1], idxE=[G%iec,G%jec,GV%ke])
+  call bxQ0%set(idxS=[G%IscB,G%JscB,1], idxE=[G%IecB,G%JecB,GV%ke])
+  call set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
+                         GV%H_to_RZ, GV%H_subroundoff, GV%Angstrom_H, GV%g_Earth, GV%H_to_Z, GV%Rho0, &
+                         GV%nk_rho_varies, GV%nkml, CS%ML_opts_CS, CS%set_visc_consts_CS)
+  call bxH0%free() ; call bxQ0%free()
   call visc_a%copy_back(visc)
   call forces_a%free()
   call tv_a%free()
@@ -2395,10 +2406,15 @@ end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, G, GV, US, CS, consts)
-  type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
-  type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
-  type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
+subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
+                             H_to_RZ, H_subroundoff, Angstrom_H, g_Earth, H_to_Z, Rho0, nk_rho_varies, &
+                             nkml, CS, consts)
+  type(Box_t),             intent(in)    :: bxH0 !< The h-point box of the
+                                                 !! whole column,
+                                                 !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),             intent(in)    :: bxQ0 !< The B-grid-index box of the
+                                                 !! whole column,
+                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
   type(RealArray_t),       intent(in)    :: u_a  !< The zonal velocity [L T-1 ~> m s-1].
   type(RealArray_t),       intent(in)    :: v_a  !< The meridional velocity [L T-1 ~> m s-1].
   type(RealArray_t),       intent(in)    :: h_a  !< Layer thicknesses [H ~> m or kg m-2].
@@ -2413,13 +2429,30 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
   type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
                                                  !! related fields.
   real,                    intent(in)    :: dt   !< Time increment [T ~> s].
+  type(grid_core_type),    intent(in)    :: Gcore !< Persistent copies of the
+                                                  !! core ocean grid fields
+  real,    intent(in) :: H_to_RZ !< A constant that translates thickness units to the units of
+                                 !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+  real,    intent(in) :: H_subroundoff !< A thickness that is so small that it can be added to a thickness of
+                                       !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                                       !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+  real,    intent(in) :: Angstrom_H !< A one-Angstrom thickness in the model thickness units [H ~> m or kg m-2].
+  real,    intent(in) :: g_Earth !< The gravitational acceleration [L2 Z-1 T-2 ~> m s-2].
+  real,    intent(in) :: H_to_Z !< A constant that translates thickness units to the units of
+                                !! depth [Z H-1 ~> 1 or m3 kg-1].
+  real,    intent(in) :: Rho0 !< The density used in the Boussinesq approximation or nominal
+                              !! density used to convert depths into mass units [R ~> kg m-3].
+  integer, intent(in) :: nk_rho_varies !< The number of layers at the top where the
+                                       !! density does not track any target density.
+  integer, intent(in) :: nkml !< The number of layers at the top that should be treated
+                              !! as parts of a homogeneous region.
   type(ML_opts_CS),        intent(in)    :: CS   !< The control structure returned by a previous
                                                  !! call to set_visc_init.
   type(set_visc_consts_CS), intent(in)  :: consts !< Persistent container copies of the init-time
                                                  !! constant arrays
 
   ! Local variables
-  real, dimension(SZIB_(G)) :: &
+  real, dimension(u_a%lb(1):u_a%ub(1)) :: &
     htot, &     !   The total thickness of the layers that are within the
                 ! surface mixed layer [H ~> m or kg m-2].
     Thtot, &    !   The integrated temperature of layers that are within the
@@ -2445,7 +2478,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
     press, &    ! The pressure at which dR_dT and dR_dS are evaluated [R L2 T-2 ~> Pa].
     T_EOS, &    ! The potential temperature at which dR_dT and dR_dS are evaluated [C ~> degC]
     S_EOS       ! The salinity at which dR_dT and dR_dS are evaluated [S ~> ppt].
-  integer :: k_massive(SZIB_(G)) ! The k-index of the deepest layer yet found
+  integer :: k_massive(u_a%lb(1):u_a%ub(1)) ! The k-index of the deepest layer yet found
                 ! that has more than h_tiny thickness and will be in the
                 ! viscous mixed layer.
   real :: Uh2   ! The squared magnitude of the difference between the velocity
@@ -2474,10 +2507,10 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
   real :: U_star    ! The friction velocity at velocity points [H T-1 ~> m s-1 or kg m-2 s-1].
   real :: h_neglect ! A thickness that is so small it is usually lost
                     ! in roundoff and can be neglected [H ~> m or kg m-2].
-  logical :: use_EOS, do_any, do_i(SZIB_(G))
+  logical :: use_EOS, do_any, do_i(u_a%lb(1):u_a%ub(1))
   logical :: nonBous_ML  ! If true, use the non-Boussinesq form of some energy and
                          ! stratification calculations.
-  integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb, nkml
+  integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb
   real, dimension(:,:), contiguous, pointer :: taux, tauy ! The zonal and meridional wind stresses
                                                           ! [R L Z T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: nkml_visc_u, nkml_visc_v ! The number of layers in the viscous
@@ -2489,24 +2522,29 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
   real, dimension(:,:,:), contiguous, pointer :: h ! Layer thicknesses [H ~> m or kg m-2]
   real, dimension(:,:), contiguous, pointer :: U_star_2d ! The wind friction velocity in thickness-based units
                                                    ! [H T-1 ~> m s-1 or kg m-2 s-1]
+  real, dimension(:,:), contiguous, pointer :: mask2dCu, mask2dCv ! Land masks at u- and v-points [nondim]
+  real, dimension(:,:), contiguous, pointer :: CoriolisBu ! The Coriolis parameter at corner points [T-1 ~> s-1]
   real, dimension(:), contiguous, pointer :: Rlay ! The target coordinate value (potential density) in each
                                                    ! layer [R ~> kg m-3]
 
-  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
-  Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
-  nkmb = GV%nk_rho_varies ; nkml = GV%nkml
+  is = bxH0%idxS(1) ; ie = bxH0%idxE(1) ; js = bxH0%idxS(2) ; je = bxH0%idxE(2) ; nz = bxH0%idxE(3)
+  Isq = bxH0%idxS(1)-1 ; Ieq = bxQ0%idxE(1) ; Jsq = bxH0%idxS(2)-1 ; Jeq = bxQ0%idxE(2)
+  nkmb = nk_rho_varies
 
   use_EOS = associated(tv_a%eqn_of_state)
   nonBous_ML = tv_a%SpV_avg_a%associated()
-  dt_Rho0 = dt / GV%H_to_RZ
-  h_neglect = GV%H_subroundoff
-  h_tiny = 2.0*GV%Angstrom_H + h_neglect
-  g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
+  dt_Rho0 = dt / H_to_RZ
+  h_neglect = H_subroundoff
+  h_tiny = 2.0*Angstrom_H + h_neglect
+  g_H_Rho0 = (g_Earth*H_to_Z) / (Rho0)
 
   call u_a%view(u)
   call v_a%view(v)
   call h_a%view(h)
   call U_star_2d_a%view(U_star_2d)
+  call Gcore%mask2dCu%view(mask2dCu)
+  call Gcore%mask2dCv%view(mask2dCv)
+  call Gcore%CoriolisBu%view(CoriolisBu)
   nullify(taux, tauy, nkml_visc_u, nkml_visc_v, T, S, p_surf, Rlay)
   if (CS%dynamic_viscous_ML) then
     call visc_a%nkml_visc_u_a%view(nkml_visc_u)
@@ -2519,15 +2557,16 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
     if (consts%Rlay%associated()) call consts%Rlay%view(Rlay)
   endif
 
-  !$OMP parallel do default(private) shared(u,v,h,tv_a,T,S,p_surf,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv_a,T,S,p_surf,taux,tauy,dt,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0,Rlay, &
-  !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d,nkml_visc_u)
+  !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d,nkml_visc_u, &
+  !$OMP                                     mask2dCu,CoriolisBu,u_a,H_to_RZ,g_Earth)
   do j=js,je  ! u-point loop
     if (CS%dynamic_viscous_ML) then
       do_any = .false.
       do I=Isq,Ieq
         htot(I) = 0.0
-        if (G%mask2dCu(I,j) < 0.5) then
+        if (mask2dCu(I,j) < 0.5) then
           do_i(I) = .false. ; nkml_visc_u(I,j) = nkml
         else
           do_i(I) = .true. ; do_any = .true.
@@ -2538,7 +2577,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
                                        (tauy(i,J-1) + tauy(i+1,J)))
 
           if (CS%omega_frac >= 1.0) then ; absf = 2.0*CS%omega ; else
-            absf = 0.5*(abs(G%CoriolisBu(I,J)) + abs(G%CoriolisBu(I,J-1)))
+            absf = 0.5*(abs(CoriolisBu(I,J)) + abs(CoriolisBu(I,J-1)))
             if (CS%omega_frac > 0.0) &
               absf = sqrt(CS%omega_frac*4.0*CS%omega**2 + (1.0-CS%omega_frac)*absf**2)
           endif
@@ -2553,7 +2592,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
           if (use_EOS .and. (k==nkml+1)) then
             ! Find dRho/dT and dRho_dS.
             do I=Isq,Ieq
-              press(I) = (GV%H_to_RZ*GV%g_Earth) * htot(I)
+              press(I) = (H_to_RZ*g_Earth) * htot(I)
               if (associated(p_surf)) press(I) = press(I) + 0.5*(p_surf(i,j)+p_surf(i+1,j))
               k2 = max(1,nkml)
               I_2hlay = 1.0 / (h(i,j,k2) + h(i+1,j,k2) + h_neglect)
@@ -2561,10 +2600,10 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
               S_EOS(I) = ((h(i,j,k2)*S(i,j,k2)) + (h(i+1,j,k2)*S(i+1,j,k2))) * I_2hlay
             enddo
             call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, tv_a%eqn_of_state, &
-                                          (/Isq-G%IsdB+1,Ieq-G%IsdB+1/) )
+                                          (/Isq-u_a%lb(1)+1,Ieq-u_a%lb(1)+1/) )
             if (nonBous_ML) then
               call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv_a%eqn_of_state, &
-                                                 (/Isq-G%IsdB+1,Ieq-G%IsdB+1/) )
+                                                 (/Isq-u_a%lb(1)+1,Ieq-u_a%lb(1)+1/) )
             endif
           endif
 
@@ -2581,7 +2620,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
                 T_lay = ((h(i,j,k)*T(i,j,k)) + (h(i+1,j,k)*T(i+1,j,k))) * I_2hlay
                 S_lay = ((h(i,j,k)*S(i,j,k)) + (h(i+1,j,k)*S(i+1,j,k))) * I_2hlay
                 if (nonBous_ML) then
-                  gHprime = (GV%g_Earth * GV%H_to_RZ) * (dSpV_dT(I) * (Thtot(I) - T_lay*htot(I)) + &
+                  gHprime = (g_Earth * H_to_RZ) * (dSpV_dT(I) * (Thtot(I) - T_lay*htot(I)) + &
                                                          dSpV_dS(I) * (Shtot(I) - S_lay*htot(I)))
                 else
                   gHprime = g_H_Rho0 * (dR_dT(I) * (T_lay*htot(I) - Thtot(I)) + &
@@ -2632,15 +2671,16 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
 
   enddo ! j-loop at u-points
 
-  !$OMP parallel do default(private) shared(u,v,h,tv_a,T,S,p_surf,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv_a,T,S,p_surf,taux,tauy,dt,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0,Rlay, &
-  !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d,nkml_visc_v)
+  !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d,nkml_visc_v, &
+  !$OMP                                     mask2dCv,CoriolisBu,u_a,H_to_RZ,g_Earth)
   do J=Jsq,Jeq  ! v-point loop
     if (CS%dynamic_viscous_ML) then
       do_any = .false.
       do i=is,ie
         htot(i) = 0.0
-        if (G%mask2dCv(i,J) < 0.5) then
+        if (mask2dCv(i,J) < 0.5) then
           do_i(i) = .false. ; nkml_visc_v(i,J) = nkml
         else
           do_i(i) = .true. ; do_any = .true.
@@ -2651,7 +2691,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
                                        (taux(I-1,j) + taux(I,j+1)))
 
           if (CS%omega_frac >= 1.0) then ; absf = 2.0*CS%omega ; else
-            absf = 0.5*(abs(G%CoriolisBu(I-1,J)) + abs(G%CoriolisBu(I,J)))
+            absf = 0.5*(abs(CoriolisBu(I-1,J)) + abs(CoriolisBu(I,J)))
             if (CS%omega_frac > 0.0) &
               absf = sqrt(CS%omega_frac*4.0*CS%omega**2 + (1.0-CS%omega_frac)*absf**2)
           endif
@@ -2668,7 +2708,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
           if (use_EOS .and. (k==nkml+1)) then
             ! Find dRho/dT and dRho_dS.
             do i=is,ie
-              press(i) = (GV%H_to_RZ * GV%g_Earth) * htot(i)
+              press(i) = (H_to_RZ * g_Earth) * htot(i)
               if (associated(p_surf)) press(i) = press(i) + 0.5*(p_surf(i,j)+p_surf(i,j+1))
               k2 = max(1,nkml)
               I_2hlay = 1.0 / (h(i,j,k2) + h(i,j+1,k2) + h_neglect)
@@ -2676,10 +2716,10 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
               S_EOS(i) = ((h(i,j,k2)*S(i,j,k2)) + (h(i,j+1,k2)*S(i,j+1,k2))) * I_2hlay
             enddo
             call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, &
-                                          tv_a%eqn_of_state, (/is-G%IsdB+1,ie-G%IsdB+1/) )
+                                          tv_a%eqn_of_state, (/is-u_a%lb(1)+1,ie-u_a%lb(1)+1/) )
             if (nonBous_ML) then
               call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv_a%eqn_of_state, &
-                                                 (/is-G%IsdB+1,ie-G%IsdB+1/) )
+                                                 (/is-u_a%lb(1)+1,ie-u_a%lb(1)+1/) )
             endif
           endif
 
@@ -2696,7 +2736,7 @@ subroutine set_viscous_ML_TR(u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a,
                 T_lay = ((h(i,j,k)*T(i,j,k)) + (h(i,j+1,k)*T(i,j+1,k))) * I_2hlay
                 S_lay = ((h(i,j,k)*S(i,j,k)) + (h(i,j+1,k)*S(i,j+1,k))) * I_2hlay
                 if (nonBous_ML) then
-                  gHprime = (GV%g_Earth * GV%H_to_RZ) * (dSpV_dT(i) * (Thtot(i) - T_lay*htot(i)) + &
+                  gHprime = (g_Earth * H_to_RZ) * (dSpV_dT(i) * (Thtot(i) - T_lay*htot(i)) + &
                                                          dSpV_dS(i) * (Shtot(i) - S_lay*htot(i)))
                 else
                   gHprime = g_H_Rho0 * (dR_dT(i) * (T_lay*htot(i) - Thtot(i)) + &
