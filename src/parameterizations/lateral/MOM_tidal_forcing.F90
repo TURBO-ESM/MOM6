@@ -16,13 +16,14 @@ use MOM_io,            only : field_exists, file_exists, MOM_read_data
 use MOM_time_manager,  only : set_date, time_type, time_minus_signed
 use MOM_unit_scaling,  only : unit_scale_type
 use array_mod,         only : RealArray_t, RealArray_C
+use box_mod,           only : Box_t
 use iso_c_binding,     only : c_bool, c_double, c_int
 use turbotmp_helperF,  only : io_recorder
 
 implicit none ; private
 
 public calc_tidal_forcing, tidal_forcing_init, tidal_forcing_end
-public calc_tidal_forcing_legacy
+public calc_tidal_forcing_legacy, tidal_forcing_time
 public record_tidal_opts_CS
 #ifdef _TIM
 public tidal_opts_CS_to_c
@@ -764,30 +765,51 @@ end subroutine calc_tidal_forcing
 !>   This subroutine functions the same as calc_tidal_forcing but outputs a field that combines
 !! previously calculated self-attraction and loading (SAL) and tidal forcings, so that old answers
 !! can be preserved bitwise before SAL is separated out as an individual module.
-subroutine calc_tidal_forcing_legacy(Time, e_sal, e_sal_tide, e_tide_eq, e_tide_sal, G, US, CS)
-  type(ocean_grid_type),            intent(in)  :: G          !< The ocean's grid structure.
-  type(time_type),                  intent(in)  :: Time       !< The time for the caluculation.
-  real, dimension(SZI_(G),SZJ_(G)), intent(in)  :: e_sal      !< The self-attraction and loading fields
+subroutine calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_tide_a, e_tide_eq_a, e_tide_sal_a, now, tide_opts)
+  type(Box_t),                      intent(in)  :: bxH0       !< The h-point box of the whole column,
+                                                              !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                      intent(in)  :: bxQ0       !< The B-grid-index box of the whole column,
+                                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(RealArray_t),                intent(in)  :: e_sal_a    !< The self-attraction and loading fields
                                                               !! calculated previously used to
                                                               !! initialized e_sal_tide [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: e_sal_tide !< The total geopotential height anomalies
+  type(RealArray_t),              intent(inout) :: e_sal_tide_a !< The total geopotential height anomalies
                                                               !! due to both SAL and tidal forcings [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: e_tide_eq  !< The geopotential height anomalies
+  type(RealArray_t),              intent(inout) :: e_tide_eq_a  !< The geopotential height anomalies
                                                               !! due to the equilibrium tides [Z ~> m].
-  real, dimension(SZI_(G),SZJ_(G)), intent(out) :: e_tide_sal !< The geopotential height anomalies
+  type(RealArray_t),              intent(inout) :: e_tide_sal_a !< The geopotential height anomalies
                                                               !! due to the tidal SAL [Z ~> m].
-  type(unit_scale_type),            intent(in)  :: US         !< A dimensional unit scaling type
-  type(tidal_forcing_CS),           intent(in)  :: CS         !< The control structure returned by a
-                                                              !! previous call to tidal_forcing_init.
+  real,                             intent(in)  :: now        !< The relative time compared with the tidal
+                                                              !! reference [T ~> s]
+  type(tidal_opts_CS),              intent(in)  :: tide_opts  !< The tidal options, constituent parameters
+                                                              !! and init-time fields
 
   ! Local variables
-  real :: now       ! The relative time compared with the tidal reference [T ~> s]
+  real, dimension(:,:), contiguous, pointer :: &
+    e_sal, e_sal_tide, e_tide_eq, e_tide_sal ! The geopotential height anomaly containers viewed as arrays [Z ~> m]
+  real, dimension(:), contiguous, pointer :: &
+    tide_fn, tide_un ! tide_opts' nodal amplitude [nondim] and phase [rad] modulations viewed as arrays
+  real, dimension(:,:,:), contiguous, pointer :: &
+    cos_struct, sin_struct, cosphasesal, sinphasesal, ampsal, cosphase_prev, sinphase_prev, &
+    amp_prev ! tide_opts' init-time fields viewed as arrays [nondim] or [Z ~> m]
   real :: amp_cosomegat, amp_sinomegat ! The tidal amplitudes times the components of phase [Z ~> m]
   real :: cosomegat, sinomegat ! The components of the phase [nondim]
   real :: amp_cossin ! A temporary field that adds cosines and sines [nondim]
   integer :: i, j, c, m, is, ie, js, je, Isq, Ieq, Jsq, Jeq
-  is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec
-  Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  is = bxH0%idxS(1) ; ie = bxH0%idxE(1) ; js = bxH0%idxS(2) ; je = bxH0%idxE(2)
+  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
+  call e_sal_a%view(e_sal) ; call e_sal_tide_a%view(e_sal_tide)
+  call e_tide_eq_a%view(e_tide_eq) ; call e_tide_sal_a%view(e_tide_sal)
+  nullify(tide_fn) ; if (tide_opts%tide_fn%associated()) call tide_opts%tide_fn%view(tide_fn)
+  nullify(tide_un) ; if (tide_opts%tide_un%associated()) call tide_opts%tide_un%view(tide_un)
+  nullify(cos_struct) ; if (tide_opts%cos_struct%associated()) call tide_opts%cos_struct%view(cos_struct)
+  nullify(sin_struct) ; if (tide_opts%sin_struct%associated()) call tide_opts%sin_struct%view(sin_struct)
+  nullify(cosphasesal) ; if (tide_opts%cosphasesal%associated()) call tide_opts%cosphasesal%view(cosphasesal)
+  nullify(sinphasesal) ; if (tide_opts%sinphasesal%associated()) call tide_opts%sinphasesal%view(sinphasesal)
+  nullify(ampsal) ; if (tide_opts%ampsal%associated()) call tide_opts%ampsal%view(ampsal)
+  nullify(cosphase_prev) ; if (tide_opts%cosphase_prev%associated()) call tide_opts%cosphase_prev%view(cosphase_prev)
+  nullify(sinphase_prev) ; if (tide_opts%sinphase_prev%associated()) call tide_opts%sinphase_prev%view(sinphase_prev)
+  nullify(amp_prev) ; if (tide_opts%amp_prev%associated()) call tide_opts%amp_prev%view(amp_prev)
 
   call cpu_clock_begin(id_clock_tides)
 
@@ -797,46 +819,44 @@ subroutine calc_tidal_forcing_legacy(Time, e_sal, e_sal_tide, e_tide_eq, e_tide_
     e_tide_sal(i,j) = 0.0
   enddo ; enddo
 
-  if (CS%tidal_opts_CS%nc == 0) then
+  if (tide_opts%nc == 0) then
     return
   endif
-
-  now = time_minus_signed(Time, cs%time_ref, scale=US%s_to_T)
 
   do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
     e_sal_tide(i,j) = e_sal(i,j)
   enddo ; enddo
 
-  do c=1,CS%tidal_opts_CS%nc
-    m = CS%tidal_opts_CS%struct(c)
-    amp_cosomegat = CS%tidal_opts_CS%amp(c)*CS%tidal_opts_CS%love_no(c)*CS%tide_fn(c) * &
-                    cos(CS%tidal_opts_CS%freq(c)*now + (CS%tidal_opts_CS%phase0(c) + CS%tide_un(c)))
-    amp_sinomegat = CS%tidal_opts_CS%amp(c)*CS%tidal_opts_CS%love_no(c)*CS%tide_fn(c) * &
-                    sin(CS%tidal_opts_CS%freq(c)*now + (CS%tidal_opts_CS%phase0(c) + CS%tide_un(c)))
+  do c=1,tide_opts%nc
+    m = tide_opts%struct(c)
+    amp_cosomegat = tide_opts%amp(c)*tide_opts%love_no(c)*tide_fn(c) * &
+                    cos(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
+    amp_sinomegat = tide_opts%amp(c)*tide_opts%love_no(c)*tide_fn(c) * &
+                    sin(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      amp_cossin = (amp_cosomegat*CS%cos_struct(i,j,m) + amp_sinomegat*CS%sin_struct(i,j,m))
+      amp_cossin = (amp_cosomegat*cos_struct(i,j,m) + amp_sinomegat*sin_struct(i,j,m))
       e_sal_tide(i,j) = e_sal_tide(i,j) + amp_cossin
       e_tide_eq(i,j) = e_tide_eq(i,j) + amp_cossin
     enddo ; enddo
   enddo
 
-  if (CS%tidal_opts_CS%use_tidal_sal_file) then ; do c=1,CS%tidal_opts_CS%nc
-    cosomegat = CS%tide_fn(c) * cos(CS%tidal_opts_CS%freq(c)*now + (CS%tidal_opts_CS%phase0(c) + CS%tide_un(c)))
-    sinomegat = CS%tide_fn(c) * sin(CS%tidal_opts_CS%freq(c)*now + (CS%tidal_opts_CS%phase0(c) + CS%tide_un(c)))
+  if (tide_opts%use_tidal_sal_file) then ; do c=1,tide_opts%nc
+    cosomegat = tide_fn(c) * cos(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
+    sinomegat = tide_fn(c) * sin(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      amp_cossin = CS%ampsal(i,j,c) &
-        * (cosomegat*CS%cosphasesal(i,j,c) + sinomegat*CS%sinphasesal(i,j,c))
+      amp_cossin = ampsal(i,j,c) &
+        * (cosomegat*cosphasesal(i,j,c) + sinomegat*sinphasesal(i,j,c))
       e_sal_tide(i,j) = e_sal_tide(i,j) + amp_cossin
       e_tide_sal(i,j) = e_tide_sal(i,j) + amp_cossin
     enddo ; enddo
   enddo ; endif
 
-  if (CS%tidal_opts_CS%use_tidal_sal_prev) then ; do c=1,CS%tidal_opts_CS%nc
-    cosomegat = CS%tide_fn(c) * cos(CS%tidal_opts_CS%freq(c)*now + (CS%tidal_opts_CS%phase0(c) + CS%tide_un(c)))
-    sinomegat = CS%tide_fn(c) * sin(CS%tidal_opts_CS%freq(c)*now + (CS%tidal_opts_CS%phase0(c) + CS%tide_un(c)))
+  if (tide_opts%use_tidal_sal_prev) then ; do c=1,tide_opts%nc
+    cosomegat = tide_fn(c) * cos(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
+    sinomegat = tide_fn(c) * sin(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      amp_cossin = -CS%tidal_opts_CS%sal_scalar * CS%amp_prev(i,j,c) &
-        * (cosomegat*CS%cosphase_prev(i,j,c) + sinomegat*CS%sinphase_prev(i,j,c))
+      amp_cossin = -tide_opts%sal_scalar * amp_prev(i,j,c) &
+        * (cosomegat*cosphase_prev(i,j,c) + sinomegat*sinphase_prev(i,j,c))
       e_sal_tide(i,j) = e_sal_tide(i,j) + amp_cossin
       e_tide_sal(i,j) = e_tide_sal(i,j) + amp_cossin
     enddo ; enddo
@@ -844,6 +864,17 @@ subroutine calc_tidal_forcing_legacy(Time, e_sal, e_sal_tide, e_tide_eq, e_tide_
   call cpu_clock_end(id_clock_tides)
 
 end subroutine calc_tidal_forcing_legacy
+
+!> Returns the time relative to the tidal reference time used by calc_tidal_forcing_legacy [T ~> s].
+function tidal_forcing_time(Time, US, CS) result(now)
+  type(time_type),        intent(in) :: Time !< The time for the caluculation.
+  type(unit_scale_type),  intent(in) :: US   !< A dimensional unit scaling type
+  type(tidal_forcing_CS), intent(in) :: CS   !< The control structure returned by a
+                                             !! previous call to tidal_forcing_init.
+  real :: now ! The relative time compared with the tidal reference [T ~> s]
+
+  now = time_minus_signed(Time, cs%time_ref, scale=US%s_to_T)
+end function tidal_forcing_time
 
 !> This subroutine deallocates memory associated with the tidal forcing module.
 subroutine tidal_forcing_end(CS)

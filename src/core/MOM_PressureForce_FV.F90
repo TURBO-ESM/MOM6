@@ -16,8 +16,8 @@ use MOM_error_handler, only : MOM_error, FATAL, WARNING, is_root_pe
 use MOM_file_parser, only : get_param, log_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
 use MOM_PressureForce_Mont, only : set_pbce_Bouss, set_pbce_nonBouss
-use MOM_self_attr_load, only : calc_SAL, SAL_CS
-use MOM_tidal_forcing, only : calc_tidal_forcing, tidal_forcing_CS
+use MOM_self_attr_load, only : calc_SAL, SAL_CS, SAL_scalar_CS
+use MOM_tidal_forcing, only : calc_tidal_forcing, tidal_forcing_CS, tidal_opts_CS, tidal_forcing_time
 use MOM_tidal_forcing, only : calc_tidal_forcing_legacy
 use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs, accel_diag_ptrs
@@ -279,10 +279,9 @@ end subroutine record_PF_FV_opts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, tides_CSp, &
-                                     Time, ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
-                                     e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, &
-                                     eta_a)
+subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, sal_opts, SAL_CSp, tide_opts, &
+                                     now, ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
+                                     e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -295,9 +294,11 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
   type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration [L T-2 ~> m s-2]
   type(RealArray_t),                          intent(inout) :: PFv_a !< Meridional acceleration [L T-2 ~> m s-2]
   type(PF_FV_opts_CS),                        intent(in)  :: CS  !< Finite volume PGF options
+  type(SAL_scalar_CS),                        intent(in)  :: sal_opts !< SAL options and reference bottom pressure
   type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
-  type(tidal_forcing_CS),                     pointer     :: tides_CSp !< Tides control structure
-  type(time_type),                            pointer     :: Time !< A pointer to the ocean model's clock.
+  type(tidal_opts_CS),                        intent(in)  :: tide_opts !< Tidal options and fields
+  real,                                       intent(in)  :: now !< The relative time compared with the tidal
+                                                                 !! reference [T ~> s]
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
   type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean
@@ -654,7 +655,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
       enddo ; enddo
       call pbot_a%alloc(lb=LBOUND(pbot), ub=UBOUND(pbot), source=pbot)
       call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
-      call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, sal_opts, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
       call e_sal_a%copy2F(e_sal)
       call pbot_a%free() ; call e_sal_a%free()
     else
@@ -666,7 +667,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
       enddo ; enddo
       call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
       call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
-      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
       call e_sal_a%copy2F(e_sal)
       call SSH_a%free() ; call e_sal_a%free()
     endif
@@ -689,8 +690,10 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV,
       enddo ; enddo
     else  ! This block recreates older answers with tides.
       if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
-      call calc_tidal_forcing_legacy(Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
-                                     G, US, tides_CSp)
+      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
+      call calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
+                                     now, tide_opts)
+      call e_sal_a%free()
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         za(i,j,1) = za(i,j,1) - GV%g_Earth * e_sal_and_tide(i,j)
@@ -1167,10 +1170,10 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, ALE_CSp, ADp, &
+subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, sal_opts, SAL_CSp, ALE_CSp, ADp, &
                                   p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, &
-                                  MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, &
-                                  T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+                                  MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, &
+                                  S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -1183,6 +1186,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
   type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration [L T-2 ~> m s-2]
   type(RealArray_t),                          intent(inout) :: PFv_a !< Meridional acceleration [L T-2 ~> m s-2]
   type(PF_FV_opts_CS),                        intent(in)  :: CS  !< Finite volume PGF options
+  type(SAL_scalar_CS),                        intent(in)  :: sal_opts !< SAL options and reference bottom pressure
   type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
   type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
   type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
@@ -1676,7 +1680,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
         pbot(i,j) = pa(i,j,nz+1) - GxRho_ref * (e(i,j,nz+1) - G%Z_ref)
       enddo ; enddo
       call pbot_a%alloc(lb=LBOUND(pbot), ub=UBOUND(pbot), source=pbot)
-      call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, sal_opts, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
       call pbot_a%free()
     else
       !$OMP parallel do default(shared)
@@ -1686,7 +1690,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US
         SSH(i,j) = SSH(i,j) - max(-G%bathyT(i,j)-G%meanSL(i,j), 0.0)
       enddo ; enddo
       call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
-      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
       call SSH_a%free()
     endif
     if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
@@ -2424,6 +2428,8 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal
                    !! of temperature within each layer [C ~> degC].
   ! Local variables
   type(RealArray_t) :: SSH_a, e_sal_a ! Copies of the arrays passed to calc_SAL
+  type(RealArray_t) :: e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a ! Copies of the arrays passed to
+                                                                    ! calc_tidal_forcing_legacy
   real, dimension(SZI_(G),SZJ_(G))  :: &
     SSH         ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
@@ -2468,8 +2474,18 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal
         call calc_tidal_forcing(CS%Time, e_tidal_eq, e_tidal_sal, G, US, CS%tides_CSp)
       else  ! answers_date before 20230701
         if (.not.CS%PF_FV_opts_CS%calculate_SAL) e_sal(:,:) = 0.0
-        call calc_tidal_forcing_legacy(CS%Time, e_sal, e_sal_and_tide, e_tidal_eq, e_tidal_sal, &
-                                       G, US, CS%tides_CSp)
+        call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
+        call e_sal_and_tide_a%alloc(lb=LBOUND(e_sal_and_tide), ub=UBOUND(e_sal_and_tide), source=e_sal_and_tide)
+        call e_tidal_eq_a%alloc(lb=LBOUND(e_tidal_eq), ub=UBOUND(e_tidal_eq), source=e_tidal_eq)
+        call e_tidal_sal_a%alloc(lb=LBOUND(e_tidal_sal), ub=UBOUND(e_tidal_sal), source=e_tidal_sal)
+        call calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
+                                       tidal_forcing_time(CS%Time, US, CS%tides_CSp), &
+                                       CS%tides_CSp%tidal_opts_CS)
+        call e_sal_and_tide_a%copy2F(e_sal_and_tide)
+        call e_tidal_eq_a%copy2F(e_tidal_eq)
+        call e_tidal_sal_a%copy2F(e_tidal_sal)
+        call e_sal_a%free() ; call e_sal_and_tide_a%free()
+        call e_tidal_eq_a%free() ; call e_tidal_sal_a%free()
       endif
     endif
 

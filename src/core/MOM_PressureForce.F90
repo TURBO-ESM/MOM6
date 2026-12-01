@@ -18,8 +18,8 @@ use MOM_PressureForce_Mont, only : PressureForce_Mont_Bouss, PressureForce_Mont_
 use MOM_PressureForce_Mont, only : PressureForce_Mont_init
 use MOM_PressureForce_Mont, only : PressureForce_Mont_CS
 use MOM_PressureForce_Mont, only : PressureForce_Mont_pre, PressureForce_Mont_post
-use MOM_self_attr_load, only : SAL_CS
-use MOM_tidal_forcing, only : tidal_forcing_CS
+use MOM_self_attr_load, only : SAL_CS, SAL_scalar_CS
+use MOM_tidal_forcing, only : tidal_forcing_CS, tidal_opts_CS, tidal_forcing_time
 use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs, accel_diag_ptrs
 use MOM_verticalGrid, only : verticalGrid_type
@@ -42,6 +42,9 @@ type, public :: PressureForce_CS ; private
   !> Control structure for the Montgomery potential form of pressure force
   type(PressureForce_Mont_CS) :: PressureForce_Mont
 end type PressureForce_CS
+
+type(SAL_scalar_CS), target :: SAL_off   !< The SAL options passed to the kernels when SAL is not in use
+type(tidal_opts_CS), target :: tides_off !< The tidal options passed to the kernels when tides are not in use
 
 contains
 
@@ -220,19 +223,37 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
   type(RealArray_t),       intent(inout) :: eta_a !< The bottom mass used to calculate PFu and PFv,
                                                !! [H ~> m or kg m-2], with any tidal contributions.
 
+  ! Local variables
+  type(SAL_scalar_CS), pointer :: sal_opts  ! The SAL options passed to the kernels
+  type(tidal_opts_CS), pointer :: tide_opts ! The tidal options passed to PressureForce_FV_nonBouss
+  real :: now ! The relative time compared with the tidal reference [T ~> s]
+
+  sal_opts => SAL_off ; tide_opts => tides_off ; now = 0.0
+  if (CS%Analytic_FV_PGF) then
+    if (associated(CS%PressureForce_FV%SAL_CSp)) sal_opts => CS%PressureForce_FV%SAL_CSp%SAL_scalar_CS
+    if (associated(CS%PressureForce_FV%tides_CSp)) tide_opts => CS%PressureForce_FV%tides_CSp%tidal_opts_CS
+  else
+    if (associated(CS%PressureForce_Mont%SAL_CSp)) sal_opts => CS%PressureForce_Mont%SAL_CSp%SAL_scalar_CS
+  endif
+
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
       call PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
                                   CS%PressureForce_FV%PF_FV_opts_CS, &
-                                  CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal_a, e_tidal_eq_a, &
-                                  e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, &
-                                  p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                  sal_opts, CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal_a, &
+                                  e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
+                                  MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                   pbce_a, eta_a)
     else
+      if (CS%PressureForce_FV%PF_FV_opts_CS%tides) then
+        if (.not.((CS%PressureForce_FV%PF_FV_opts_CS%tides_answer_date>20230630) .or. &
+                  (.not.GV%semi_Boussinesq))) &
+          now = tidal_forcing_time(CS%PressureForce_FV%Time, US, CS%PressureForce_FV%tides_CSp)
+      endif
       call PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
                                      CS%PressureForce_FV%PF_FV_opts_CS, &
-                                     CS%PressureForce_FV%SAL_CSp, CS%PressureForce_FV%tides_CSp, &
-                                     CS%PressureForce_FV%Time, ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, &
+                                     sal_opts, CS%PressureForce_FV%SAL_CSp, tide_opts, now, &
+                                     ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, &
                                      e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, &
                                      T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
     endif
@@ -243,7 +264,8 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
                                     e_sal_a, e_tidal_eq_a, e_tidal_sal_a, pbce_a, eta_a)
     else
       call PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, &
-                                       CS%PressureForce_Mont%PF_Mont_opts_CS, CS%PressureForce_Mont%SAL_CSp, &
+                                       CS%PressureForce_Mont%PF_Mont_opts_CS, sal_opts, &
+                                       CS%PressureForce_Mont%SAL_CSp, &
                                        CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, &
                                        e_sal_a, e_tidal_eq_a, e_tidal_sal_a, pbce_a, eta_a)
     endif

@@ -16,7 +16,7 @@ use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
 use MOM_error_handler, only : MOM_error, MOM_mesg, FATAL, WARNING, is_root_pe
 use MOM_file_parser, only : get_param, log_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
-use MOM_self_attr_load, only : calc_SAL, SAL_CS
+use MOM_self_attr_load, only : calc_SAL, SAL_CS, SAL_scalar_CS
 use MOM_tidal_forcing, only : calc_tidal_forcing, tidal_forcing_CS
 use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs
@@ -114,7 +114,7 @@ end subroutine record_PF_Mont_opts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, SAL_CSp, &
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, sal_opts, SAL_CSp, &
                                        PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, &
                                        pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
@@ -131,6 +131,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, G
   type(RealArray_t),                         intent(inout) :: PFv_a !< Meridional acceleration due to pressure gradients
                                                                  !! (equal to -dM/dy) [L T-2 ~> m s-2].
   type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
+  type(SAL_scalar_CS),                        intent(in)  :: sal_opts !< SAL options and reference bottom pressure
   type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
   type(RealArray_t),                          intent(inout) :: PFu_bc_diag_a !< Zonal accelerations due to
                                                                  !! pressure gradients deriving from density
@@ -310,7 +311,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, G
     endif
 
     call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
-    call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, SAL_CSp%SAL_scalar_CS, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
+    call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, G%Domain, tmp_scale=US%Z_to_m)
     call SSH_a%free()
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
