@@ -699,11 +699,21 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
   integer, dimension(2,2) :: EOSdom ! The computational domain for the equation of state
   integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, m, n, K2, nkmb, jstart
   integer :: is_OBC, ie_OBC, js_OBC, je_OBC
-  type(Box_t) :: bxH0_gij   ! The h-points with a halo of 1 in i and j, [isc-1:iec+1, jsc-1:jec+1, 1:nz]
-  type(Box_t) :: bxH0_gi_mj ! The v-point depths, [isc-1:iec+1, jsc-1:jec, 1:nz]
-  type(Box_t) :: bxH0_mi_gj ! The u-point depths, [isc-1:iec, jsc-1:jec+1, 1:nz]
-  type(Box_t) :: bxVel      ! The velocity points of this pass of the m loop, [isc-1:iec, jsc:jec, 1:nz]
-                            ! for u (m=1) or [isc:iec, jsc-1:jec, 1:nz] for v (m=2)
+  type(Box_t) :: bxHpref  ! h points [isc-1:iec+1, jsc-1:jec+1]: the reference pressure p_ref for Rml, which
+                          ! the u- and v-point columns read on both of their sides
+  type(Box_t) :: bxVdepth ! v points [isc-1:iec+1, jsc-1:jec]: D_v and mask_v, one point beyond the v-point
+                          ! columns in i for the channel drag's D_v(i+-1,J); built from bxH0 because J starts at jsc-1
+  type(Box_t) :: bxUdepth ! u points [isc-1:iec, jsc-1:jec+1]: D_u and mask_u, one point beyond the u-point
+                          ! columns in j for the channel drag's D_u(I,j+-1); built from bxH0 because I starts at isc-1
+  type(Box_t), target :: bxUbbl ! u points [isc-1:iec, jsc:jec, 1:nz]: the u-point columns of the BBL
+                          ! calculation (m=1); built from bxH0 because I starts at isc-1
+  type(Box_t), target :: bxVbbl ! v points [isc:iec, jsc-1:jec, 1:nz]: the v-point columns of the BBL
+                          ! calculation (m=2); built from bxH0 because J starts at jsc-1
+  type(Box_t), pointer :: bxVel ! The velocity-point columns of this pass of the m loop, bxUbbl or bxVbbl
+  type(Box_t) :: bxUml    ! u points [isc-1:iec, jsc:jec, 1:nkmb]: the interpolated ML densities Rml_vel
+                          ! in the layers whose density varies; built from bxH0 because I starts at isc-1
+  type(Box_t) :: bxVml    ! v points [isc:iec, jsc-1:jec, 1:nkmb]: the interpolated ML densities Rml_vel
+                          ! in the layers whose density varies; built from bxH0 because J starts at jsc-1
   real, dimension(:,:,:), contiguous, pointer :: Ray_u, Ray_v ! The Rayleigh drag velocities at u- and v-points
                                                              ! [H T-1 ~> m s-1 or Pa s m-1]
   real, dimension(:,:), contiguous, pointer :: bbl_thick_u, bbl_thick_v ! The bottom boundary layer thicknesses
@@ -736,10 +746,14 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
 
   is = bxH0%idxS(1) ; ie = bxH0%idxE(1) ; js = bxH0%idxS(2) ; je = bxH0%idxE(2) ; nz = bxH0%idxE(3)
   Isq = bxH0%idxS(1)-1 ; Ieq = bxQ0%idxE(1) ; Jsq = bxH0%idxS(2)-1 ; Jeq = bxQ0%idxE(2)
-  bxH0_gij = bxH0%growBy(lo=[1,1,0], hi=[1,1,0])
-  bxH0_gi_mj = bxH0%growBy(lo=[1,1,0], hi=[1,0,0])
-  bxH0_mi_gj = bxH0%growBy(lo=[1,1,0], hi=[0,1,0])
+  bxHpref = bxH0%growBy(lo=[1,1,0], hi=[1,1,0])
+  bxVdepth = bxH0%growBy(lo=[1,1,0], hi=[1,0,0])
+  bxUdepth = bxH0%growBy(lo=[1,1,0], hi=[0,1,0])
   nkmb = nk_rho_varies
+  bxUbbl = bxH0%growLo(1,1)
+  bxVbbl = bxH0%growLo(2,1)
+  bxUml = bxH0%growBy(lo=[1,0,0], hi=[0,0,nkmb-nz])
+  bxVml = bxH0%growBy(lo=[0,1,0], hi=[0,0,nkmb-nz])
   h_neglect = H_subroundoff
   dz_neglect = dZ_subroundoff
 
@@ -798,7 +812,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
   if ((nkml>0) .and. .not.use_BBL_EOS) then
     EOSdom(1,1) = Isq - (h_a%lb(1)-1) ;  EOSdom(1,2) = bxH0%idxE(1)+1 - (h_a%lb(1)-1)
     EOSdom(2,1) = Jsq - (h_a%lb(2)-1) ;  EOSdom(2,2) = bxH0%idxE(2)+1 - (h_a%lb(2)-1)
-    do concurrent (j=bxH0_gij%idxS(2):bxH0_gij%idxE(2), i=bxH0_gij%idxS(1):bxH0_gij%idxE(1))
+    do concurrent (j=bxHpref%idxS(2):bxHpref%idxE(2), i=bxHpref%idxS(1):bxHpref%idxE(1))
       p_ref(i,j) = tv_a%P_Ref
     enddo
     do k=1,nkmb
@@ -806,11 +820,11 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
     enddo
   endif
 
-  do concurrent (J=bxH0_gi_mj%idxS(2):bxH0_gi_mj%idxE(2), i=bxH0_gi_mj%idxS(1):bxH0_gi_mj%idxE(1))
+  do concurrent (J=bxVdepth%idxS(2):bxVdepth%idxE(2), i=bxVdepth%idxS(1):bxVdepth%idxE(1))
     D_v(i,J) = 0.5*(bathyT(i,j) + bathyT(i,j+1))
     mask_v(i,J) = mask2dCv(i,J)
   enddo
-  do concurrent (j=bxH0_mi_gj%idxS(2):bxH0_mi_gj%idxE(2), I=bxH0_mi_gj%idxS(1):bxH0_mi_gj%idxE(1))
+  do concurrent (j=bxUdepth%idxS(2):bxUdepth%idxE(2), I=bxUdepth%idxS(1):bxUdepth%idxE(1))
     D_u(I,j) = 0.5*(bathyT(i,j) + bathyT(i+1,j))
     mask_u(I,j) = mask2dCu(I,j)
   enddo
@@ -899,12 +913,12 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
       ! m=1 refers to u-points
       is = Isq ; ie = Ieq
       jstart = bxH0%idxS(2)
-      bxVel = bxH0%growLo(1,1)
+      bxVel => bxUbbl
     else
       ! m=2 refers to v-points
       is = bxH0%idxS(1) ; ie = bxH0%idxE(1)
       jstart = Jsq
-      bxVel = bxH0%growLo(2,1)
+      bxVel => bxVbbl
     endif
 
     do concurrent (j=bxVel%idxS(2):bxVel%idxE(2))
@@ -942,7 +956,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
           ! Perhaps these should be thickness weighted.
           T_vel(I,j,k) = 0.5 * (T(i,j,k) + T(i+1,j,k))
           S_vel(I,j,k) = 0.5 * (S(i,j,k) + S(i+1,j,k))
-        enddo ; else ; do concurrent (k=1:nkmb, I=is:ie)
+        enddo ; else ; do concurrent (k=bxUml%idxS(3):bxUml%idxE(3), I=bxUml%idxS(1):bxUml%idxE(1))
           Rml_vel(I,j,k) = 0.5 * (Rml(i,j,k) + Rml(i+1,j,k))
         enddo ; endif
         if (associated(SpV_avg)) then ; do concurrent (k=bxVel%idxS(3):bxVel%idxE(3), I=bxVel%idxS(1):bxVel%idxE(1))
@@ -970,7 +984,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
           ! Perhaps these should be thickness weighted.
           T_vel(i,j,k) = 0.5 * (T(i,j,k) + T(i,j+1,k))
           S_vel(i,j,k) = 0.5 * (S(i,j,k) + S(i,j+1,k))
-        enddo ; else ; do concurrent (k=1:nkmb, i=is:ie)
+        enddo ; else ; do concurrent (k=bxVml%idxS(3):bxVml%idxE(3), i=bxVml%idxS(1):bxVml%idxE(1))
           Rml_vel(i,j,k) = 0.5 * (Rml(i,j,k) + Rml(i,j+1,k))
         enddo ; endif
         if (associated(SpV_avg)) then ; do concurrent (k=bxVel%idxS(3):bxVel%idxE(3), i=bxVel%idxS(1):bxVel%idxE(1))
@@ -992,7 +1006,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
                   T_vel(I,j,k) = T(i,j,k) ; S_vel(I,j,k) = S(i,j,k)
                 enddo
               else
-                do concurrent (k=1:nkmb)
+                do concurrent (k=bxUml%idxS(3):bxUml%idxE(3))
                   Rml_vel(I,j,k) = Rml(i,j,k)
                 enddo
               endif
@@ -1009,7 +1023,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
                   T_vel(I,j,k) = T(i+1,j,k) ; S_vel(I,j,k) = S(i+1,j,k)
                 enddo
               else
-                do concurrent (k=1:nkmb)
+                do concurrent (k=bxUml%idxS(3):bxUml%idxE(3))
                   Rml_vel(I,j,k) = Rml(i+1,j,k)
                 enddo
               endif
@@ -1030,7 +1044,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
                   T_vel(i,j,k) = T(i,j,k) ; S_vel(i,j,k) = S(i,j,k)
                 enddo
               else
-                do concurrent (k=1:nkmb)
+                do concurrent (k=bxVml%idxS(3):bxVml%idxE(3))
                   Rml_vel(i,j,k) = Rml(i,j,k)
                 enddo
               endif
@@ -1047,7 +1061,7 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
                   T_vel(i,j,k) = T(i,j+1,k) ; S_vel(i,j,k) = S(i,j+1,k)
                 enddo
               else
-                do concurrent (k=1:nkmb)
+                do concurrent (k=bxVml%idxS(3):bxVml%idxE(3))
                   Rml_vel(i,j,k) = Rml(i,j+1,k)
                 enddo
               endif
@@ -1586,9 +1600,9 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
         if (associated(Kv_bbl_v)) Kv_bbl_v(i,J) = kv_bbl
       endif
     endif ; enddo ; enddo ! end of i & j loops
-    call bxVel%free()
   enddo ! end of m loop
-  call bxH0_gij%free() ; call bxH0_gi_mj%free() ; call bxH0_mi_gj%free()
+  call bxHpref%free() ; call bxVdepth%free() ; call bxUdepth%free()
+  call bxUbbl%free() ; call bxVbbl%free() ; call bxUml%free() ; call bxVml%free()
 end subroutine set_viscous_BBL_TR
 
 !> Determine the normalized open length of each interface, given the edge depths and normalized
@@ -2578,7 +2592,8 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
   logical :: nonBous_ML  ! If true, use the non-Boussinesq form of some energy and
                          ! stratification calculations.
   integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb
-  type(Box_t) :: bxH0_mi    ! The u-point columns, [isc-1:iec, jsc:jec, 1:nz]
+  type(Box_t) :: bxUnkml ! u points [isc-1:iec, jsc:jec, 1:nz]: the u-point columns searched for
+                         ! nkml_visc_u; built from bxH0 because I starts at isc-1
   real, dimension(:,:), contiguous, pointer :: taux, tauy ! The zonal and meridional wind stresses
                                                           ! [R L Z T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: nkml_visc_u, nkml_visc_v ! The number of layers in the viscous
@@ -2597,7 +2612,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
 
   is = bxH0%idxS(1) ; ie = bxH0%idxE(1) ; js = bxH0%idxS(2) ; je = bxH0%idxE(2) ; nz = bxH0%idxE(3)
   Isq = bxH0%idxS(1)-1 ; Ieq = bxQ0%idxE(1) ; Jsq = bxH0%idxS(2)-1 ; Jeq = bxQ0%idxE(2)
-  bxH0_mi = bxH0%growLo(1,1)
+  bxUnkml = bxH0%growLo(1,1)
   nkmb = nk_rho_varies
 
   use_EOS = associated(tv_a%eqn_of_state)
@@ -2660,7 +2675,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
           do_any = .false.
           if (use_EOS .and. (k==nkml+1)) then
             ! Find dRho/dT and dRho_dS.
-            do concurrent (I=bxH0_mi%idxS(1):bxH0_mi%idxE(1)) DO_LOCALITY(local(k2, I_2hlay))
+            do concurrent (I=bxUnkml%idxS(1):bxUnkml%idxE(1)) DO_LOCALITY(local(k2, I_2hlay))
               press(I) = (H_to_RZ*g_Earth) * htot(I)
               if (associated(p_surf)) press(I) = press(I) + 0.5*(p_surf(i,j)+p_surf(i+1,j))
               k2 = max(1,nkml)
@@ -2719,7 +2734,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
           if (.not.do_any) exit ! All columns are done.
         endif
 
-        do concurrent (I=bxH0_mi%idxS(1):bxH0_mi%idxE(1)) ; if (do_i(I)) then
+        do concurrent (I=bxUnkml%idxS(1):bxUnkml%idxE(1)) ; if (do_i(I)) then
           htot(I) = htot(I) + 0.5 * (h(i,j,k) + h(i+1,j,k))
           uhtot(I) = uhtot(I) + 0.5 * (h(i,j,k) + h(i+1,j,k)) * u(I,j,k)
           vhtot(I) = vhtot(I) + 0.25 * ((h(i,j,k) * (v(i,J,k) + v(i,J-1,k))) + &
@@ -2733,7 +2748,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
         endif ; enddo
       enddo ; endif
 
-      if (do_any) then ; do concurrent (I=bxH0_mi%idxS(1):bxH0_mi%idxE(1)) ; if (do_i(I)) then
+      if (do_any) then ; do concurrent (I=bxUnkml%idxS(1):bxUnkml%idxE(1)) ; if (do_i(I)) then
         nkml_visc_u(I,j) = k_massive(I)
       endif ; enddo ; endif
     endif ! dynamic_viscous_ML
@@ -2857,7 +2872,7 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
 
   enddo ! J-loop at v-points
 
-  call bxH0_mi%free()
+  call bxUnkml%free()
 end subroutine set_viscous_ML_TR
 
 !> The ice-shelf part of set_viscous_ML: calculates the thickness of the top boundary layer and
