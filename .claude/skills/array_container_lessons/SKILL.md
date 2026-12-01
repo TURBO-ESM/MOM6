@@ -396,6 +396,13 @@ Past two such optionals the branches explode: stop and ask (or see
 
 The pointer keeps the original name so the math needs no edit.
 
+**Box dummies first (user convention, 2026-12-01).** `Box_t` iteration boxes are the first
+arguments of every interface that takes them (subroutine, `_fortran` implementation, dispatcher shim,
+`bind(C)` interface, and every call), in `bxH, bxQ, bxU, bxV` order (whole-column `bxH0, bxQ0`
+likewise), then any other boxes; everything else follows in its existing order. A skill that adds a
+box dummy puts it there, never in the slot of the argument it replaces (e.g. `G`/`HI`). Reordering an
+already-bridged routine changes its C++ prototype too: do it only as its own coordinated step.
+
 **Doc comments.** Every existing `!<` comment survives verbatim (wording, units, punctuation),
 including when a two-line declaration collapses to one — record it before rewriting the
 declaration (see the STANDING RULE). Every new dummy gets a new `!<` comment describing its

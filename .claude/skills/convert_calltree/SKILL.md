@@ -324,6 +324,7 @@ means, for every Phase 3 target in the tree and in every sibling call tree:
 3. Every `do concurrent` iterates over a `Box_t`, except a loop whose range is clipped by OBC
    segment data: it runs only with OBC active, which the C++ side aborts on (item 1).
 4. Per-point kernels take no `tv`/`VarMix`/`G`/`GV`/`US`.
+5. `Box_t` dummies lead every target's argument list (`array_container_lessons` §7).
 
 Run it as the scripted audit `audit_bridge_ready.py` (this skill's directory). Every gap becomes
 another Phase 2 stage in the plan; Phase 2 is done only when the audit prints `BRIDGE-READY` and

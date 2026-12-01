@@ -135,6 +135,8 @@ structure, a box, anything. Keep one that is only forwarded to a callee that sti
 ### 5. Rewrite the declarations and the header
 
 - New dummies (`Gcore`, groups, boxes, scalars) get a new `!<` comment describing what they hold.
+- `Box_t` dummies lead the argument list, in `bxH, bxQ, bxU, bxV` order (lessons §7 "Box dummies
+  first"); a box replacing `G`/`HI` does not take its slot. Declare them first as well.
 - Every existing `!<` comment survives word for word, including when a two-line declaration
   becomes one; wrap with `!!`, never shorten (lessons §7).
 - Line limit (lessons §7): move `&` breaks, never drop or rename an argument to fit.

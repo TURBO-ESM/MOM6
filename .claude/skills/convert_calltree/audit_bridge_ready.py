@@ -36,7 +36,8 @@ Checks, per Phase 3 target:
      MOM_error, I/O, G%/GV%/US% references, SZ*_ macros, container %alloc/%free);
   3. every do concurrent iterates over a Box_t;
 and, for the per-column primitives:
-  4. no tv/VarMix/G/GV/US dummies (OBC pointer allowed).
+  4. no tv/VarMix/G/GV/US dummies (OBC pointer allowed);
+  5. Box_t dummies lead the argument list (user convention; array_container_lessons §7).
 Prints PASS/FAIL per item and exits non-zero if anything fails.
 """
 import os
@@ -306,6 +307,11 @@ for t in TARGETS:
         print('%-22s MISSING' % t); ok_all = False; continue
     bad_args = [(n, why) for n, typ in dummy_types(s) for ok, why in [classify(n, typ)]
                 if not ok and not deferred_only(n, typ, s)]
+    dts = dummy_types(s)
+    box_pos = [k for k, (n, typ) in enumerate(dts) if re.match(r'type\s*\(\s*box_t\s*\)', typ, re.I)]
+    if box_pos != list(range(len(box_pos))):
+        bad_args.append((','.join(dts[k][0] for k in box_pos),
+                         'Box_t dummies not leading (at %s)' % ','.join(str(k + 1) for k in box_pos)))
     body = '\n'.join(stmts(s)[1:])
     code = '\n'.join(l for l in body.split('\n') if not l.lstrip().startswith('!$'))
     bad_body = sorted(set(re.findall(FORBIDDEN, code)))
