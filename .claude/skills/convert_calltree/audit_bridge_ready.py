@@ -85,11 +85,18 @@ def type_fields(tn, text=src):
     Polymorphic (`class(...)`) components are left out; see has_polymorphic."""
     m = re.search(r'^type\b[^\n]*::\s*' + tn + r'\b.*?^end type', text, re.M | re.S | re.I)
     if not m: return None
-    out = []
+    out, cur = [], ''
     for l in m.group(0).split('\n')[1:-1]:
-        l = re.sub(r'!.*', '', l)
+        l = re.sub(r'!.*', '', l).rstrip()
+        if l.endswith('&'):                  # join continued declarations (`real :: &` / `a, &`)
+            cur += l[:-1] + ' '
+            continue
+        l, cur = cur + l.lstrip().lstrip('&'), ''
         if '::' in l and not re.match(r'\s*(procedure|class\s*\()', l, re.I):
-            out += [re.sub(r'_a$', '', v.split('=')[0].strip().lower()) for v in l.split('::')[1].split(',')]
+            names = l.split('::', 1)[1]
+            while re.search(r'\([^()]*\)', names):   # drop array specs, e.g. struct(MAX_CONSTITUENTS)
+                names = re.sub(r'\([^()]*\)', '', names)
+            out += [re.sub(r'_a$', '', v.split('=')[0].strip().lower()) for v in names.split(',') if v.strip()]
     return set(out)
 
 
