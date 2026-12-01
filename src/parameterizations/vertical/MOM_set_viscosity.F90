@@ -19,6 +19,8 @@ use MOM_diag_mediator, only : post_data, register_diag_field, safe_alloc_ptr
 use MOM_diag_mediator, only : diag_ctrl, time_type
 use MOM_domains,       only : pass_var, CORNER
 use MOM_EOS,           only : calculate_density, calculate_density_derivs, calculate_specific_vol_derivs
+use MOM_EOS,           only : EOS_type
+use MOM_EOS_containers, only : EOS_C, EOS_to_c, record_EOS
 use MOM_error_handler, only : MOM_error, FATAL, WARNING
 use MOM_file_parser,   only : get_param, log_param, log_version, param_file_type
 use MOM_file_parser,   only : openParameterBlock, closeParameterBlock
@@ -37,6 +39,7 @@ use MOM_safe_alloc,    only : safe_alloc_ptr, safe_alloc_alloc
 use MOM_unit_scaling,  only : unit_scale_type
 use MOM_variables,     only : thermo_var_ptrs, vertvisc_type, porous_barrier_type
 use MOM_verticalGrid,  only : verticalGrid_type, get_thickness_units
+use iso_c_binding,     only : c_double
 use array_mod,         only : RealArray_t, RealArray_C
 use turbotmp_helperF,  only : io_recorder
 
@@ -208,6 +211,40 @@ type, bind(C) :: set_visc_visc_C
                                      !! [H T-1 ~> m s-1 or Pa s m-1].
 end type set_visc_visc_C
 
+!> A container-based shadow of the thermo_var_ptrs fields used within the set_viscous_BBL and
+!! set_viscous_ML call trees, so that they can be bridge-ready without converting the shared
+!! thermo_var_ptrs itself.
+type :: set_visc_tv_type
+  type(RealArray_t) :: T_a       !< Potential temperature [C ~> degC].
+  type(RealArray_t) :: S_a       !< Salinity [PSU] or [gSalt/kg], generically [S ~> ppt].
+  type(RealArray_t) :: p_surf_a  !< Ocean surface pressure used in equation of state
+                                 !! calculations [R L2 T-2 ~> Pa]
+  type(RealArray_t) :: SpV_avg_a !< The layer averaged in situ specific volume [R-1 ~> m3 kg-1].
+  real :: P_Ref = 0.0            !<   The coordinate-density reference pressure [R L2 T-2 ~> Pa].
+                                 !! This is the pressure used to calculate Rml from
+                                 !! T and S when eqn_of_state is associated.
+  type(EOS_type), pointer :: eqn_of_state => NULL() !< Type that indicates the
+                                 !! equation of state to use.
+contains
+  procedure :: build_from => set_visc_tv_build_from !< Copy in the associated fields
+  procedure :: free       => set_visc_tv_free       !< Free every allocated field
+end type set_visc_tv_type
+
+!> bind(C) mirror of set_visc_tv_type, one RealArray_C per container (same order as
+!! set_visc_tv_type itself), followed by its scalar and its equation of state.
+type, bind(C) :: set_visc_tv_C
+  type(RealArray_C) :: T            !< Potential temperature [C ~> degC].
+  type(RealArray_C) :: S            !< Salinity [PSU] or [gSalt/kg], generically [S ~> ppt].
+  type(RealArray_C) :: p_surf       !< Ocean surface pressure used in equation of state
+                                    !! calculations [R L2 T-2 ~> Pa]
+  type(RealArray_C) :: SpV_avg      !< The layer averaged in situ specific volume [R-1 ~> m3 kg-1].
+  real(c_double)    :: P_Ref        !<   The coordinate-density reference pressure [R L2 T-2 ~> Pa].
+                                    !! This is the pressure used to calculate Rml from
+                                    !! T and S when eqn_of_state is associated.
+  type(EOS_C)       :: eqn_of_state !< Type that indicates the equation of state to use, with
+                                    !! form_of_EOS = 0 when there is no equation of state.
+end type set_visc_tv_C
+
 contains
 
 !> Calculates the thickness of the bottom boundary layer and the viscosity within that layer.
@@ -233,6 +270,7 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
   ! Local variables
   real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
   type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_BBL_TR
+  type(set_visc_tv_type) :: tv_a ! Copies of the thermo_var_ptrs fields used by set_viscous_BBL_TR
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(BBL): "//&
          "Module must be initialized before it is used.")
@@ -257,9 +295,11 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
   ! Find the vertical distances across layers.
   call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1, do_offload=.true.)
 
+  call tv_a%build_from(tv)
   call visc_a%build_from(visc)
-  call set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
+  call set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, pbv)
   call visc_a%copy_back(visc)
+  call tv_a%free()
 
 ! Offer diagnostics for averaging
   if (CS%id_bbl_thick_u > 0) &
@@ -298,7 +338,7 @@ end subroutine set_viscous_BBL
 
 !> The implementation of set_viscous_BBL (the root of its call tree): calculates the thickness of
 !! the bottom boundary layer and the viscosity within that layer.
-subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
+subroutine set_viscous_BBL_TR(u, v, h, dz, tv_a, visc_a, G, GV, US, CS, pbv)
   type(ocean_grid_type),    intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type),  intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),    intent(in)    :: US   !< A dimensional unit scaling type
@@ -310,7 +350,7 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
                             intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                             intent(in)    :: dz   !< Height change across layers [Z ~> m]
-  type(thermo_var_ptrs),    intent(in)    :: tv   !< A structure containing pointers to any
+  type(set_visc_tv_type),   intent(in)    :: tv_a !< A structure containing pointers to any
                                                   !! available thermodynamic fields. Absent fields
                                                   !! have NULL pointers.
   type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
@@ -486,6 +526,9 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
                                                                         ! at u- and v-points [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: kv_bbl_u, kv_bbl_v ! The bottom boundary layer viscosities at u-
                                                     ! and v-points [H Z T-1 ~> m2 s-1 or Pa s]
+  real, dimension(:,:,:), contiguous, pointer :: T, S ! The potential temperature [C ~> degC] and salinity [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: SpV_avg ! The layer averaged in situ specific volume [R-1 ~> m3 kg-1]
+  real, dimension(:,:), contiguous, pointer :: p_surf ! The ocean surface pressure [R L2 T-2 ~> Pa]
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
@@ -496,15 +539,19 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
   Rho0x400_G = 400.0*(GV%H_to_RZ / GV%g_Earth_Z_T2)
   tideampfac2_x_0p5 = CS%tideampfac2*0.5
 
-  use_BBL_EOS = associated(tv%eqn_of_state) .and. CS%BBL_use_EOS
+  use_BBL_EOS = associated(tv_a%eqn_of_state) .and. CS%BBL_use_EOS
   OBC => CS%OBC
-  nullify(Ray_u, Ray_v, bbl_thick_u, bbl_thick_v, kv_bbl_u, kv_bbl_v)
+  nullify(Ray_u, Ray_v, bbl_thick_u, bbl_thick_v, kv_bbl_u, kv_bbl_v, T, S, SpV_avg, p_surf)
   if (visc_a%Ray_u_a%associated()) call visc_a%Ray_u_a%view(Ray_u)
   if (visc_a%Ray_v_a%associated()) call visc_a%Ray_v_a%view(Ray_v)
   if (visc_a%bbl_thick_u_a%associated()) call visc_a%bbl_thick_u_a%view(bbl_thick_u)
   if (visc_a%bbl_thick_v_a%associated()) call visc_a%bbl_thick_v_a%view(bbl_thick_v)
   if (visc_a%kv_bbl_u_a%associated()) call visc_a%kv_bbl_u_a%view(kv_bbl_u)
   if (visc_a%kv_bbl_v_a%associated()) call visc_a%kv_bbl_v_a%view(kv_bbl_v)
+  if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
+  if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
+  if (tv_a%SpV_avg_a%associated()) call tv_a%SpV_avg_a%view(SpV_avg)
+  if (tv_a%p_surf_a%associated()) call tv_a%p_surf_a%view(p_surf)
 
   if (.not.CS%bottomdragmap) then
     cdrag_sqrt = sqrt(CS%cdrag)
@@ -523,10 +570,10 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
     EOSdom(1,1) = Isq - (G%isd-1) ;  EOSdom(1,2) = G%iec+1 - (G%isd-1)
     EOSdom(2,1) = Jsq - (G%jsd-1) ;  EOSdom(2,2) = G%jec+1 - (G%jsd-1)
     do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
-      p_ref(i,j) = tv%P_Ref
+      p_ref(i,j) = tv_a%P_Ref
     enddo
     do k=1,nkmb
-      call calculate_density(tv%T(:,:,k), tv%S(:,:,k), p_ref, Rml(:,:,k), tv%eqn_of_state, EOSdom)
+      call calculate_density(T(:,:,k), S(:,:,k), p_ref, Rml(:,:,k), tv_a%eqn_of_state, EOSdom)
     enddo
   endif
 
@@ -662,13 +709,13 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
         enddo
         if (use_BBL_EOS) then ; do concurrent (k=1:nz, I=is:ie)
           ! Perhaps these should be thickness weighted.
-          T_vel(I,j,k) = 0.5 * (tv%T(i,j,k) + tv%T(i+1,j,k))
-          S_vel(I,j,k) = 0.5 * (tv%S(i,j,k) + tv%S(i+1,j,k))
+          T_vel(I,j,k) = 0.5 * (T(i,j,k) + T(i+1,j,k))
+          S_vel(I,j,k) = 0.5 * (S(i,j,k) + S(i+1,j,k))
         enddo ; else ; do concurrent (k=1:nkmb, I=is:ie)
           Rml_vel(I,j,k) = 0.5 * (Rml(i,j,k) + Rml(i+1,j,k))
         enddo ; endif
-        if (allocated(tv%SpV_avg)) then ; do concurrent (k=1:nz, I=is:ie)
-          SpV_vel(I,j,k) = 0.5 * (tv%SpV_avg(i,j,k) + tv%SpV_avg(i+1,j,k))
+        if (associated(SpV_avg)) then ; do concurrent (k=1:nz, I=is:ie)
+          SpV_vel(I,j,k) = 0.5 * (SpV_avg(i,j,k) + SpV_avg(i+1,j,k))
         enddo ; endif
       else ! v-points
         do concurrent (k=1:nz, i=is:ie)
@@ -690,13 +737,13 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
         enddo
         if (use_BBL_EOS) then ; do concurrent (k=1:nz, i=is:ie)
           ! Perhaps these should be thickness weighted.
-          T_vel(i,j,k) = 0.5 * (tv%T(i,j,k) + tv%T(i,j+1,k))
-          S_vel(i,j,k) = 0.5 * (tv%S(i,j,k) + tv%S(i,j+1,k))
+          T_vel(i,j,k) = 0.5 * (T(i,j,k) + T(i,j+1,k))
+          S_vel(i,j,k) = 0.5 * (S(i,j,k) + S(i,j+1,k))
         enddo ; else ; do concurrent (k=1:nkmb, i=is:ie)
           Rml_vel(i,j,k) = 0.5 * (Rml(i,j,k) + Rml(i,j+1,k))
         enddo ; endif
-        if (allocated(tv%SpV_avg)) then ; do concurrent (k=1:nz, i=is:ie)
-          SpV_vel(i,j,k) = 0.5 * (tv%SpV_avg(i,j,k) + tv%SpV_avg(i,j+1,k))
+        if (associated(SpV_avg)) then ; do concurrent (k=1:nz, i=is:ie)
+          SpV_vel(i,j,k) = 0.5 * (SpV_avg(i,j,k) + SpV_avg(i,j+1,k))
         enddo ; endif
       endif
 
@@ -712,15 +759,15 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
               enddo
               if (use_BBL_EOS) then
                 do k=1,nz
-                  T_vel(I,j,k) = tv%T(i,j,k) ; S_vel(I,j,k) = tv%S(i,j,k)
+                  T_vel(I,j,k) = T(i,j,k) ; S_vel(I,j,k) = S(i,j,k)
                 enddo
               else
                 do k=1,nkmb
                   Rml_vel(I,j,k) = Rml(i,j,k)
                 enddo
               endif
-              if (allocated(tv%SpV_avg)) then ; do k=1,nz
-                SpV_vel(I,j,k) = tv%SpV_avg(i,j,k)
+              if (associated(SpV_avg)) then ; do k=1,nz
+                SpV_vel(I,j,k) = SpV_avg(i,j,k)
               enddo ; endif
             elseif (OBC%segnum_u(I,j) < 0) then  ! OBC_DIRECTION_W
               do k=1,nz
@@ -729,15 +776,15 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
               enddo
               if (use_BBL_EOS) then
                 do k=1,nz
-                  T_vel(I,j,k) = tv%T(i+1,j,k) ; S_vel(I,j,k) = tv%S(i+1,j,k)
+                  T_vel(I,j,k) = T(i+1,j,k) ; S_vel(I,j,k) = S(i+1,j,k)
                 enddo
               else
                 do k=1,nkmb
                   Rml_vel(I,j,k) = Rml(i+1,j,k)
                 enddo
               endif
-              if (allocated(tv%SpV_avg)) then ; do k=1,nz
-                SpV_vel(I,j,k) = tv%SpV_avg(i+1,j,k)
+              if (associated(SpV_avg)) then ; do k=1,nz
+                SpV_vel(I,j,k) = SpV_avg(i+1,j,k)
               enddo ; endif
             endif
           enddo
@@ -751,15 +798,15 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
               enddo
               if (use_BBL_EOS) then
                 do k=1,nz
-                  T_vel(i,j,k) = tv%T(i,j,k) ; S_vel(i,j,k) = tv%S(i,j,k)
+                  T_vel(i,j,k) = T(i,j,k) ; S_vel(i,j,k) = S(i,j,k)
                 enddo
               else
                 do k=1,nkmb
                   Rml_vel(i,j,k) = Rml(i,j,k)
                 enddo
               endif
-              if (allocated(tv%SpV_avg)) then ; do k=1,nz
-                SpV_vel(i,j,k) = tv%SpV_avg(i,j,k)
+              if (associated(SpV_avg)) then ; do k=1,nz
+                SpV_vel(i,j,k) = SpV_avg(i,j,k)
               enddo ;  endif
             elseif (OBC%segnum_v(i,J) < 0) then  ! OBC_DIRECTION_S
               do k=1,nz
@@ -768,15 +815,15 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
               enddo
               if (use_BBL_EOS) then
                 do k=1,nz
-                  T_vel(i,j,k) = tv%T(i,j+1,k) ; S_vel(i,j,k) = tv%S(i,j+1,k)
+                  T_vel(i,j,k) = T(i,j+1,k) ; S_vel(i,j,k) = S(i,j+1,k)
                 enddo
               else
                 do k=1,nkmb
                   Rml_vel(i,j,k) = Rml(i,j+1,k)
                 enddo
               endif
-              if (allocated(tv%SpV_avg)) then ; do k=1,nz
-                SpV_vel(i,j,k) = tv%SpV_avg(i,j+1,k)
+              if (associated(SpV_avg)) then ; do k=1,nz
+                SpV_vel(i,j,k) = SpV_avg(i,j+1,k)
               enddo ; endif
             endif
           enddo
@@ -842,7 +889,7 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
               Thtot = Thtot + hweight * T_vel(i,j,k)
               Shtot = Shtot + hweight * S_vel(i,j,k)
             endif
-            if (allocated(tv%SpV_avg) .and. (hweight >= 0.0)) then
+            if (associated(SpV_avg) .and. (hweight >= 0.0)) then
               SpV_htot = SpV_htot + hweight * SpV_vel(i,j,k)
             endif
           enddo ! end of k loop
@@ -851,11 +898,11 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
           I_hwtot = 0.0 ; if (hwtot > 0.0) I_hwtot = 1.0 / hwtot
 
           ! Set u* based on u*^2 = Cdrag u_bbl^2
-          if ((hwtot <= 0.0) .or. (CS%linear_drag .and. .not.allocated(tv%SpV_avg))) then
+          if ((hwtot <= 0.0) .or. (CS%linear_drag .and. .not.associated(SpV_avg))) then
             ustar(i,j) = cdrag_sqrt_H * CS%drag_bg_vel
-          elseif (CS%linear_drag .and. allocated(tv%SpV_avg)) then
+          elseif (CS%linear_drag .and. associated(SpV_avg)) then
             ustar(i,j) = cdrag_sqrt_H_RL * CS%drag_bg_vel * (hwtot / SpV_htot)
-          elseif (allocated(tv%SpV_avg)) then ! (.not.CS%linear_drag)
+          elseif (associated(SpV_avg)) then ! (.not.CS%linear_drag)
             ustar(i,j) = cdrag_sqrt_H_RL * hutot / SpV_htot
           else ! (.not.CS%linear_drag .and. .not.allocated(tv%SpV_avg))
             ustar(i,j) = cdrag_sqrt_H * hutot / hwtot
@@ -894,9 +941,9 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
       endif ! Not linear_drag
 
       if (use_BBL_EOS) then
-        if (associated(tv%p_surf)) then
-          if (m==1) then ; do concurrent (i=is:ie) ; press(I,j) = 0.5*(tv%p_surf(i,j) + tv%p_surf(i+1,j)) ; enddo
-          else ; do concurrent (i=is:ie) ; press(i,j) = 0.5*(tv%p_surf(i,j) + tv%p_surf(i,j+1)) ; enddo ; endif
+        if (associated(p_surf)) then
+          if (m==1) then ; do concurrent (i=is:ie) ; press(I,j) = 0.5*(p_surf(i,j) + p_surf(i+1,j)) ; enddo
+          else ; do concurrent (i=is:ie) ; press(i,j) = 0.5*(p_surf(i,j) + p_surf(i,j+1)) ; enddo ; endif
         else
           do concurrent (i=is:ie) ; press(i,j) = 0.0 ; enddo
         endif
@@ -914,7 +961,7 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
     if (use_BBL_EOS) then
       EOSdom(1,1) = is-G%IsdB+1 ; EOSdom(1,2) = ie-G%IsdB+1
       EOSdom(2,1) = jstart-G%JsdB+1 ; EOSdom(2,2) = Jeq-G%JsdB+1
-      call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, tv%eqn_of_state, EOSdom)
+      call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, tv_a%eqn_of_state, EOSdom)
     endif
 
     ! Find a BBL thickness given by equation 2.20 of Killworth and Edwards, 1999:
@@ -1194,7 +1241,7 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
               BBL_frac = 0.0
             endif
 
-            if (allocated(tv%SpV_avg)) then
+            if (associated(SpV_avg)) then
               cdrag_conv = cdrag_RL_to_H / SpV_vel(i,j,k)
             else
               cdrag_conv = cdrag_L_to_H
@@ -1281,7 +1328,7 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
         I_hwtot = 1.0 / h_bbl_drag(i,j)
         do k=nz,1,-1
           h_bbl_fr = min(h_bbl_drag(i,j) - h_sum, h_at_vel(i,j,k)) * I_hwtot
-          if (allocated(tv%SpV_avg)) then
+          if (associated(SpV_avg)) then
             cdrag_conv = cdrag_RL_to_H / SpV_vel(i,j,k)
           else
             cdrag_conv = cdrag_L_to_H
@@ -2132,6 +2179,7 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
                 ! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
   type(set_visc_forces_type) :: forces_a ! Copies of the mech_forcing fields used by set_viscous_ML_TR
   type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_ML_TR
+  type(set_visc_tv_type) :: tv_a ! Copies of the thermo_var_ptrs fields used by set_viscous_ML_TR
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
          "Module must be initialized before it is used.")
@@ -2150,11 +2198,13 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   ! Extract the friction velocity from the forcing type.
   call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
 
+  call tv_a%build_from(tv)
   call forces_a%build_from(forces)
   call visc_a%build_from(visc)
-  call set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS)
+  call set_viscous_ML_TR(u, v, h, tv_a, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS)
   call visc_a%copy_back(visc)
   call forces_a%free()
+  call tv_a%free()
   if (associated(forces%frac_shelf_u)) &
     call set_viscous_ML_shelf(u, v, h, tv, forces, visc, G, GV, US, CS)
 
@@ -2170,7 +2220,7 @@ end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS)
+subroutine set_viscous_ML_TR(u, v, h, tv_a, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS)
   type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
@@ -2180,7 +2230,7 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
                            intent(in)    :: v    !< The meridional velocity [L T-1 ~> m s-1].
   real, dimension(SZI_(G),SZJ_(G),SZK_(GV)), &
                            intent(in)    :: h    !< Layer thicknesses [H ~> m or kg m-2].
-  type(thermo_var_ptrs),   intent(in)    :: tv   !< A structure containing pointers to any available
+  type(set_visc_tv_type),  intent(in)    :: tv_a !< A structure containing pointers to any available
                                                  !! thermodynamic fields. Absent fields have
                                                  !! NULL pointers.
   type(set_visc_forces_type), intent(in) :: forces_a !< A structure with the driving mechanical forces
@@ -2259,27 +2309,32 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
                                                           ! [R L Z T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: nkml_visc_u, nkml_visc_v ! The number of layers in the viscous
                                                           ! surface mixed layer at u- and v-points [nondim]
+  real, dimension(:,:,:), contiguous, pointer :: T, S ! The potential temperature [C ~> degC] and salinity [S ~> ppt]
+  real, dimension(:,:), contiguous, pointer :: p_surf ! The ocean surface pressure [R L2 T-2 ~> Pa]
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
   nkmb = GV%nk_rho_varies ; nkml = GV%nkml
 
-  use_EOS = associated(tv%eqn_of_state)
-  nonBous_ML = allocated(tv%SpV_avg)
+  use_EOS = associated(tv_a%eqn_of_state)
+  nonBous_ML = tv_a%SpV_avg_a%associated()
   dt_Rho0 = dt / GV%H_to_RZ
   h_neglect = GV%H_subroundoff
   h_tiny = 2.0*GV%Angstrom_H + h_neglect
   g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
 
-  nullify(taux, tauy, nkml_visc_u, nkml_visc_v)
+  nullify(taux, tauy, nkml_visc_u, nkml_visc_v, T, S, p_surf)
   if (CS%dynamic_viscous_ML) then
     call visc_a%nkml_visc_u_a%view(nkml_visc_u)
     call visc_a%nkml_visc_v_a%view(nkml_visc_v)
     call forces_a%taux_a%view(taux)
     call forces_a%tauy_a%view(tauy)
+    if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
+    if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
+    if (tv_a%p_surf_a%associated()) call tv_a%p_surf_a%view(p_surf)
   endif
 
-  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv_a,T,S,p_surf,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
   !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d,nkml_visc_u)
   do j=js,je  ! u-point loop
@@ -2314,16 +2369,16 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
             ! Find dRho/dT and dRho_dS.
             do I=Isq,Ieq
               press(I) = (GV%H_to_RZ*GV%g_Earth) * htot(I)
-              if (associated(tv%p_surf)) press(I) = press(I) + 0.5*(tv%p_surf(i,j)+tv%p_surf(i+1,j))
+              if (associated(p_surf)) press(I) = press(I) + 0.5*(p_surf(i,j)+p_surf(i+1,j))
               k2 = max(1,nkml)
               I_2hlay = 1.0 / (h(i,j,k2) + h(i+1,j,k2) + h_neglect)
-              T_EOS(I) = ((h(i,j,k2)*tv%T(i,j,k2)) + (h(i+1,j,k2)*tv%T(i+1,j,k2))) * I_2hlay
-              S_EOS(I) = ((h(i,j,k2)*tv%S(i,j,k2)) + (h(i+1,j,k2)*tv%S(i+1,j,k2))) * I_2hlay
+              T_EOS(I) = ((h(i,j,k2)*T(i,j,k2)) + (h(i+1,j,k2)*T(i+1,j,k2))) * I_2hlay
+              S_EOS(I) = ((h(i,j,k2)*S(i,j,k2)) + (h(i+1,j,k2)*S(i+1,j,k2))) * I_2hlay
             enddo
-            call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, tv%eqn_of_state, &
+            call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, tv_a%eqn_of_state, &
                                           (/Isq-G%IsdB+1,Ieq-G%IsdB+1/) )
             if (nonBous_ML) then
-              call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv%eqn_of_state, &
+              call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv_a%eqn_of_state, &
                                                  (/Isq-G%IsdB+1,Ieq-G%IsdB+1/) )
             endif
           endif
@@ -2338,8 +2393,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
               Uh2 = (uhtot(I) - htot(I)*u(I,j,k))**2 + (vhtot(I) - htot(I)*v_at_u)**2
 
               if (use_EOS) then
-                T_lay = ((h(i,j,k)*tv%T(i,j,k)) + (h(i+1,j,k)*tv%T(i+1,j,k))) * I_2hlay
-                S_lay = ((h(i,j,k)*tv%S(i,j,k)) + (h(i+1,j,k)*tv%S(i+1,j,k))) * I_2hlay
+                T_lay = ((h(i,j,k)*T(i,j,k)) + (h(i+1,j,k)*T(i+1,j,k))) * I_2hlay
+                S_lay = ((h(i,j,k)*S(i,j,k)) + (h(i+1,j,k)*S(i+1,j,k))) * I_2hlay
                 if (nonBous_ML) then
                   gHprime = (GV%g_Earth * GV%H_to_RZ) * (dSpV_dT(I) * (Thtot(I) - T_lay*htot(I)) + &
                                                          dSpV_dS(I) * (Shtot(I) - S_lay*htot(I)))
@@ -2377,8 +2432,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
           vhtot(I) = vhtot(I) + 0.25 * ((h(i,j,k) * (v(i,J,k) + v(i,J-1,k))) + &
                                         (h(i+1,j,k) * (v(i+1,J,k) + v(i+1,J-1,k))))
           if (use_EOS) then
-            Thtot(I) = Thtot(I) + 0.5 * ((h(i,j,k)*tv%T(i,j,k)) + (h(i+1,j,k)*tv%T(i+1,j,k)))
-            Shtot(I) = Shtot(I) + 0.5 * ((h(i,j,k)*tv%S(i,j,k)) + (h(i+1,j,k)*tv%S(i+1,j,k)))
+            Thtot(I) = Thtot(I) + 0.5 * ((h(i,j,k)*T(i,j,k)) + (h(i+1,j,k)*T(i+1,j,k)))
+            Shtot(I) = Shtot(I) + 0.5 * ((h(i,j,k)*S(i,j,k)) + (h(i+1,j,k)*S(i+1,j,k)))
           else
             Rhtot(i) = Rhtot(i) + 0.5 * (h(i,j,k) + h(i+1,j,k)) * GV%Rlay(k)
           endif
@@ -2392,7 +2447,7 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
 
   enddo ! j-loop at u-points
 
-  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv_a,T,S,p_surf,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
   !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d,nkml_visc_v)
   do J=Jsq,Jeq  ! v-point loop
@@ -2429,16 +2484,16 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
             ! Find dRho/dT and dRho_dS.
             do i=is,ie
               press(i) = (GV%H_to_RZ * GV%g_Earth) * htot(i)
-              if (associated(tv%p_surf)) press(i) = press(i) + 0.5*(tv%p_surf(i,j)+tv%p_surf(i,j+1))
+              if (associated(p_surf)) press(i) = press(i) + 0.5*(p_surf(i,j)+p_surf(i,j+1))
               k2 = max(1,nkml)
               I_2hlay = 1.0 / (h(i,j,k2) + h(i,j+1,k2) + h_neglect)
-              T_EOS(i) = ((h(i,j,k2)*tv%T(i,j,k2)) + (h(i,j+1,k2)*tv%T(i,j+1,k2))) * I_2hlay
-              S_EOS(i) = ((h(i,j,k2)*tv%S(i,j,k2)) + (h(i,j+1,k2)*tv%S(i,j+1,k2))) * I_2hlay
+              T_EOS(i) = ((h(i,j,k2)*T(i,j,k2)) + (h(i,j+1,k2)*T(i,j+1,k2))) * I_2hlay
+              S_EOS(i) = ((h(i,j,k2)*S(i,j,k2)) + (h(i,j+1,k2)*S(i,j+1,k2))) * I_2hlay
             enddo
             call calculate_density_derivs(T_EOS, S_EOS, press, dR_dT, dR_dS, &
-                                          tv%eqn_of_state, (/is-G%IsdB+1,ie-G%IsdB+1/) )
+                                          tv_a%eqn_of_state, (/is-G%IsdB+1,ie-G%IsdB+1/) )
             if (nonBous_ML) then
-              call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv%eqn_of_state, &
+              call calculate_specific_vol_derivs(T_EOS, S_EOS, press, dSpV_dT, dSpV_dS, tv_a%eqn_of_state, &
                                                  (/is-G%IsdB+1,ie-G%IsdB+1/) )
             endif
           endif
@@ -2453,8 +2508,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
               Uh2 = (vhtot(i) - htot(i)*v(i,J,k))**2 + (uhtot(i) - htot(i)*u_at_v)**2
 
               if (use_EOS) then
-                T_lay = ((h(i,j,k)*tv%T(i,j,k)) + (h(i,j+1,k)*tv%T(i,j+1,k))) * I_2hlay
-                S_lay = ((h(i,j,k)*tv%S(i,j,k)) + (h(i,j+1,k)*tv%S(i,j+1,k))) * I_2hlay
+                T_lay = ((h(i,j,k)*T(i,j,k)) + (h(i,j+1,k)*T(i,j+1,k))) * I_2hlay
+                S_lay = ((h(i,j,k)*S(i,j,k)) + (h(i,j+1,k)*S(i,j+1,k))) * I_2hlay
                 if (nonBous_ML) then
                   gHprime = (GV%g_Earth * GV%H_to_RZ) * (dSpV_dT(i) * (Thtot(i) - T_lay*htot(i)) + &
                                                          dSpV_dS(i) * (Shtot(i) - S_lay*htot(i)))
@@ -2492,8 +2547,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV
           uhtot(i) = uhtot(i) + 0.25 * ((h(i,j,k) * (u(I-1,j,k) + u(I,j,k))) + &
                                         (h(i,j+1,k) * (u(I-1,j+1,k) + u(I,j+1,k))))
           if (use_EOS) then
-            Thtot(i) = Thtot(i) + 0.5 * ((h(i,j,k)*tv%T(i,j,k)) + (h(i,j+1,k)*tv%T(i,j+1,k)))
-            Shtot(i) = Shtot(i) + 0.5 * ((h(i,j,k)*tv%S(i,j,k)) + (h(i,j+1,k)*tv%S(i,j+1,k)))
+            Thtot(i) = Thtot(i) + 0.5 * ((h(i,j,k)*T(i,j,k)) + (h(i,j+1,k)*T(i,j+1,k)))
+            Shtot(i) = Shtot(i) + 0.5 * ((h(i,j,k)*S(i,j,k)) + (h(i,j+1,k)*S(i,j+1,k)))
           else
             Rhtot(i) = Rhtot(i) + 0.5 * (h(i,j,k) + h(i,j+1,k)) * GV%Rlay(k)
           endif
@@ -3825,6 +3880,94 @@ subroutine record_set_visc_visc(rec, prefix, visc_a, suffix)
     call rec%add(prefix//"_Ray_v"//suffix, visc_a%Ray_v_a)
   endif
 end subroutine record_set_visc_visc
+
+!> Allocates a container for, and copies in, each thermo_var_ptrs field used by the set_viscous_BBL
+!! or set_viscous_ML call tree that is associated, along with the reference pressure and the
+!! equation of state.
+subroutine set_visc_tv_build_from(this, tv)
+  class(set_visc_tv_type), intent(inout) :: this !< Copies of the thermo_var_ptrs fields used by
+                                                 !! the set_viscous_BBL and set_viscous_ML call trees
+  type(thermo_var_ptrs),   intent(in)    :: tv   !< A structure containing pointers to any
+                                                 !! available thermodynamic fields. Absent fields
+                                                 !! have NULL pointers.
+
+  if (associated(tv%T)) call this%T_a%alloc(lb=LBOUND(tv%T), ub=UBOUND(tv%T), source=tv%T)
+  if (associated(tv%S)) call this%S_a%alloc(lb=LBOUND(tv%S), ub=UBOUND(tv%S), source=tv%S)
+  if (associated(tv%p_surf)) &
+    call this%p_surf_a%alloc(lb=LBOUND(tv%p_surf), ub=UBOUND(tv%p_surf), source=tv%p_surf)
+  if (allocated(tv%SpV_avg)) &
+    call this%SpV_avg_a%alloc(lb=LBOUND(tv%SpV_avg), ub=UBOUND(tv%SpV_avg), source=tv%SpV_avg)
+  this%P_Ref = tv%P_Ref
+  this%eqn_of_state => tv%eqn_of_state
+end subroutine set_visc_tv_build_from
+
+!> Frees the containers of the thermo_var_ptrs fields used by the set_viscous_BBL and
+!! set_viscous_ML call trees.
+subroutine set_visc_tv_free(this)
+  class(set_visc_tv_type), intent(inout) :: this !< Copies of the thermo_var_ptrs fields used by
+                                                 !! the set_viscous_BBL and set_viscous_ML call trees
+
+  call this%T_a%free() ; call this%S_a%free() ; call this%p_surf_a%free() ; call this%SpV_avg_a%free()
+  this%eqn_of_state => NULL()
+end subroutine set_visc_tv_free
+
+!> Converts a set_visc_tv_type to its bind(C) mirror.
+#ifdef _TIM
+function set_visc_tv_to_c(tv_a) result(cdesc)
+  type(set_visc_tv_type), target, intent(in) :: tv_a !< Copies of the thermo_var_ptrs fields used by
+                                                     !! the set_viscous_BBL and set_viscous_ML call trees
+  type(set_visc_tv_C) :: cdesc !< bind(C) mirror of tv_a
+  cdesc%T = tv_a%T_a%to_c()
+  cdesc%S = tv_a%S_a%to_c()
+  cdesc%p_surf = tv_a%p_surf_a%to_c()
+  cdesc%SpV_avg = tv_a%SpV_avg_a%to_c()
+  cdesc%P_Ref = tv_a%P_Ref
+  if (associated(tv_a%eqn_of_state)) then
+    cdesc%eqn_of_state = EOS_to_c(tv_a%eqn_of_state)
+  else
+    cdesc%eqn_of_state%form_of_EOS = 0
+  endif
+end function set_visc_tv_to_c
+#endif
+
+!> Records which arrays in a set_visc_tv_type are allocated, its scalar and its equation of state
+!! (with an empty suffix), or the values of the allocated arrays (with a non-empty suffix), in a
+!! capture file.
+subroutine record_set_visc_tv(rec, prefix, tv_a, suffix)
+  type(io_recorder),      intent(inout) :: rec    !< The capture file being written
+  character(len=*),       intent(in)    :: prefix !< The start of each record name
+  type(set_visc_tv_type), intent(in)    :: tv_a   !< Copies of the thermo_var_ptrs fields used by
+                                                  !! the set_viscous_BBL and set_viscous_ML call trees
+  character(len=*),       intent(in)    :: suffix !< The end of each value record name, or empty to
+                                                  !! record which arrays are allocated, the scalar
+                                                  !! and the equation of state
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_T_allocated", tv_a%T_a%associated())
+  elseif (tv_a%T_a%associated()) then
+    call rec%add(prefix//"_T"//suffix, tv_a%T_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_S_allocated", tv_a%S_a%associated())
+  elseif (tv_a%S_a%associated()) then
+    call rec%add(prefix//"_S"//suffix, tv_a%S_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_p_surf_allocated", tv_a%p_surf_a%associated())
+  elseif (tv_a%p_surf_a%associated()) then
+    call rec%add(prefix//"_p_surf"//suffix, tv_a%p_surf_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_SpV_avg_allocated", tv_a%SpV_avg_a%associated())
+  elseif (tv_a%SpV_avg_a%associated()) then
+    call rec%add(prefix//"_SpV_avg"//suffix, tv_a%SpV_avg_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_P_Ref", tv_a%P_Ref)
+    call rec%add(prefix//"_eqn_of_state_associated", associated(tv_a%eqn_of_state))
+    if (associated(tv_a%eqn_of_state)) call record_EOS(rec, prefix//"_eqn_of_state", tv_a%eqn_of_state)
+  endif
+end subroutine record_set_visc_tv
 
 !> \namespace mom_set_visc
 !!
