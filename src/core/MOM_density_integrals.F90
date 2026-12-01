@@ -168,9 +168,8 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   if (present(SSH)) call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
   if (present(Z_0p)) call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
 
-  call int_density_dz_TR(1, 1, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, EOS, dpa_a, intz_dpa_a, intx_dpa_a, &
-                         inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
-                         MassWghtInterpVanOnly, h_nv)
+  call int_density_dz_TR(bxH0, bxQ0, 1, 1, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, intx_dpa_a, &
+                         inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, MassWghtInterpVanOnly, h_nv)
 
   call dpa_a%view(view3d) ; dpa(:,:) = view3d(:,:,1)
   if (present(intz_dpa)) then ; call intz_dpa_a%view(view3d) ; intz_dpa(:,:) = view3d(:,:,1) ; endif
@@ -184,13 +183,13 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
 end subroutine int_density_dz
 
 !> The implementation of int_density_dz, for layers kstart to kend of array containers.
-subroutine int_density_dz_TR(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, EOS, dpa_a, intz_dpa_a, &
+subroutine int_density_dz_TR(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
                              intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
                              MassWghtInterpVanOnly, h_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
@@ -225,14 +224,12 @@ subroutine int_density_dz_TR(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, b
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
   if (EOS_quadrature(EOS)) then
-    call int_density_dz_generic_pcm(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, EOS, dpa_a, &
-                                    intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                    MassWghtInterp, Z_0p_a=Z_0p_a, MassWghtInterpVanOnly=MassWghtInterpVanOnly, &
-                                    h_nv=h_nv)
+    call int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                                    intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                    Z_0p_a=Z_0p_a, MassWghtInterpVanOnly=MassWghtInterpVanOnly, h_nv=h_nv)
   else
-    call analytic_int_density_dz(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, EOS, dpa_a, &
-                                 intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
-                                 Z_0p_a=Z_0p_a)
+    call analytic_int_density_dz(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+                                 intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
   endif
 
 end subroutine int_density_dz_TR
@@ -240,14 +237,13 @@ end subroutine int_density_dz_TR
 
 !> Calculates (by numerical quadrature) integrals of pressure anomalies across layers, which
 !! are required for calculating the finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_generic_pcm(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, EOS, dpa_a, &
-                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                      MassWghtInterp, use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, &
-                                      h_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                      use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a  !< Potential temperature of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a  !< Salinity of the layer [S ~> ppt]
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
@@ -576,14 +572,14 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
-                                      G_e, dz_subroundoff, bathyT_a, bxH0, bxQ0, EOS, use_stanley_eos, dpa_a, &
-                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, &
-                                      Z_0p_a, MassWghtInterpVanOnly, h_nv, niblock, njblock)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
+                                      G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
+                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
+                                      MassWghtInterpVanOnly, h_nv, niblock, njblock)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
   type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
@@ -693,20 +689,19 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
   if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
   if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-  call generic_plm_update_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+  call generic_plm_update_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                               z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
-                              use_covarTS, use_varS, rho_ref, EOS, bxH0, bxQ0)
+                              use_covarTS, use_varS, rho_ref, EOS)
 
   ! 2. Compute horizontal integrals in the x direction
   if (intx_dpa_a%associated()) then
     ni_block = Ieq-Isq+1 ; nj_block = bxH0%idxE(2)-bxH0%idxS(2)+1
     if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
     if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-    call generic_plm_update_intx_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                                     bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
+    call generic_plm_update_intx_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                     e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
-                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, &
-                                     EOS, bxH0, bxQ0)
+                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
   endif
 
   ! 3. Compute horizontal integrals in the y direction
@@ -714,11 +709,10 @@ subroutine int_density_dz_generic_plm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S
     ni_block = bxH0%idxE(1)-bxH0%idxS(1)+1 ; nj_block = Jeq-Jsq+1
     if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
     if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
-    call generic_plm_update_inty_dpa(ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                                     bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
+    call generic_plm_update_inty_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                     e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
-                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, &
-                                     EOS, bxH0, bxQ0)
+                                     use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
   endif
 
   !$omp target exit data map(release: z0pres)
@@ -729,15 +723,15 @@ end subroutine int_density_dz_generic_plm
 
 !> Computes the vertical (in-layer) integral of the pressure anomaly for a PLM reconstruction by
 !! 5-point Boole's-rule quadrature, filling dpa and optionally its vertical integral intz_dpa.
-subroutine generic_plm_update_dpa(niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                                  z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, &
-                                  use_varT, use_covarTS, use_varS, rho_ref, EOS, bxH0, bxQ0)
+subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                  z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
+                                  use_covarTS, use_varS, rho_ref, EOS)
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   integer,              intent(in)  :: niblock !< Number of columns per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of columns per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend !< The index of the last layer to integrate over
-  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
                                                   !! T and S variances when the Stanley EOS is active
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the top of the layer [C ~> degC]
@@ -904,17 +898,16 @@ end subroutine generic_plm_update_dpa
 
 !> Computes the integral in the x-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling intx_dpa.
-subroutine generic_plm_update_intx_dpa(niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                                       bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
-                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, &
-                                       h_nonvanished, use_rho_ref, use_stanley_eos, use_varT, use_covarTS, &
-                                       use_varS, rho_ref, EOS, bxH0, bxQ0)
+subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                       e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
+                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
+                                       use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   integer,              intent(in)  :: niblock !< Number of points per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of points per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend !< The index of the last layer to integrate over
-  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
                                                   !! T and S variances when the Stanley EOS is active
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the top of the layer [C ~> degC]
@@ -1153,17 +1146,16 @@ end subroutine generic_plm_update_intx_dpa
 
 !> Computes the integral in the y-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling inty_dpa.
-subroutine generic_plm_update_inty_dpa(niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                                       bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
-                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, &
-                                       h_nonvanished, use_rho_ref, use_stanley_eos, use_varT, use_covarTS, &
-                                       use_varS, rho_ref, EOS, bxH0, bxQ0)
+subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                       e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
+                                       massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
+                                       use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   integer,              intent(in)  :: niblock !< Number of points per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of points per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
   integer,              intent(in)  :: kend !< The index of the last layer to integrate over
-  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables, used for the sub-grid
                                                   !! T and S variances when the Stanley EOS is active
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the top of the layer [C ~> degC]
@@ -1401,14 +1393,13 @@ end subroutine generic_plm_update_inty_dpa
 
 !> Compute pressure gradient force integrals for layer "k" and the case where T and S
 !! are parabolic profiles
-subroutine int_density_dz_generic_ppm(kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
-                                      G_e, dz_subroundoff, bathyT_a, bxH0, bxQ0, EOS, use_stanley_eos, dpa_a, &
-                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, Z_0p_a, &
-                                      MassWghtInterpVanOnly, h_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
+                                      G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
+                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, Z_0p_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
   type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
@@ -1952,7 +1943,7 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   if (present(bathyP)) call bathyP_a%alloc(lb=LBOUND(bathyP), ub=UBOUND(bathyP), source=bathyP)
   if (present(P_surf)) call P_surf_a%alloc(lb=LBOUND(P_surf), ub=UBOUND(P_surf), source=P_surf)
 
-  call int_specific_vol_dp_TR(1, 1, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS, dza_a, intp_dza_a, intx_dza_a, &
+  call int_specific_vol_dp_TR(bxH0, bxQ0, 1, 1, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, intx_dza_a, &
                               inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                               MassWghtInterpVanOnly, p_nv)
 
@@ -1968,13 +1959,13 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
 end subroutine int_specific_vol_dp
 
 !> The implementation of int_specific_vol_dp, for layers kstart to kend of array containers.
-subroutine int_specific_vol_dp_TR(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS, dza_a, intp_dza_a, &
-                                  intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, &
-                                  MassWghtInterp, MassWghtInterpVanOnly, p_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_specific_vol_dp_TR(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+                                  intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+                                  MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -2006,14 +1997,12 @@ subroutine int_specific_vol_dp_TR(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, 
   real,       optional, intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
   if (EOS_quadrature(EOS)) then
-    call int_spec_vol_dp_generic_pcm(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS, &
-                                     dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
-                                     bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+    call int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+                                     intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                      MassWghtInterpVanOnly, p_nv)
   else
-    call analytic_int_specific_vol_dp(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS, &
-                                      dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, &
-                                      bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
+    call analytic_int_specific_vol_dp(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+                                      intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
   endif
 
 end subroutine int_specific_vol_dp_TR
@@ -2023,13 +2012,13 @@ end subroutine int_specific_vol_dp_TR
 !! pressure across layers, which are required for calculating the finite-volume
 !! form pressure accelerations in a non-Boussinesq model.  There are essentially
 !! no free assumptions, apart from the use of Boole's rule quadrature to do the integrals.
-subroutine int_spec_vol_dp_generic_pcm(kstart, kend, T_a, S_a, p_a, alpha_ref, bxH0, bxQ0, EOS, dza_a, intp_dza_a, &
+subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
                                        intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, &
                                        MassWghtInterp, MassWghtInterpVanOnly, p_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a  !< Potential temperature of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a  !< Salinity of the layer [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -2332,13 +2321,13 @@ end subroutine int_spec_vol_dp_generic_pcm
 !! pressure across layers, which are required for calculating the finite-volume
 !! form pressure accelerations in a non-Boussinesq model.  There are essentially
 !! no free assumptions, apart from the use of Boole's rule quadrature to do the integrals.
-subroutine int_spec_vol_dp_generic_plm(kstart, kend, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, dP_neglect, &
-                                       bathyP_a, bxH0, bxQ0, EOS, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
-                                       P_surf_a, MassWghtInterp, MassWghtInterpVanOnly, p_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, kstart, kend, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, &
+                                       dP_neglect, bathyP_a, EOS, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, P_surf_a, &
+                                       MassWghtInterp, MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_t_a  !< Potential temperature at the top of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: T_b_a  !< Potential temperature at the bottom of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_t_a  !< Salinity at the top the layer [S ~> ppt]
@@ -2653,12 +2642,12 @@ end subroutine int_spec_vol_dp_generic_plm
 
 
 !> Diagnose the fractional mass weighting in a layer that might be used with a Boussinesq calculation.
-subroutine diagnose_mass_weight_Z(kstart, kend, e_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, bxH0, bxQ0, &
+subroutine diagnose_mass_weight_Z(bxH0, bxQ0, kstart, kend, e_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                   MassWt_u_a, MassWt_v_a, MassWghtInterpVanOnly, h_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
   type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
@@ -2767,12 +2756,12 @@ end subroutine diagnose_mass_weight_Z
 
 
 !> Diagnose the fractional mass weighting in a layer that might be used with a non-Boussinesq calculation.
-subroutine diagnose_mass_weight_p(kstart, kend, p_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, bxH0, bxQ0, &
+subroutine diagnose_mass_weight_p(bxH0, bxQ0, kstart, kend, p_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
                                   MassWt_u_a, MassWt_v_a, MassWghtInterpVanOnly, p_nv)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
   real,                 intent(in)  :: dP_neglect !<!< A miniscule pressure change with
                                            !! the same units as p_t [R L2 T-2 ~> Pa]

@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 !> The equation of state using a poor implementation (missing parenthesis and bugs) of the
 !! reduced range Wright 1997 expressions
@@ -424,14 +425,14 @@ end subroutine EoS_fit_range_buggy_Wright
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright(kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, bxH0, bxQ0, dpa_a, intz_dpa_a, &
-                                 intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
-                                 rho_scale, pres_scale, temp_scale, saln_scale, Z_0p_a)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+                                 intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale, &
+                                 pres_scale, temp_scale, saln_scale, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0     !< The B-grid-index box of the whole column,
                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
                                                 !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
@@ -738,14 +739,14 @@ end subroutine int_density_dz_wright
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_spec_vol_dp_wright(kstart, kend, T_a, S_a, p_a, spv_ref, bxH0, bxQ0, dza_a, intp_dza_a, intx_dza_a, &
-                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
-                                  SV_scale, pres_scale, temp_scale, saln_scale)
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
+subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, intx_dza_a, &
+                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, SV_scale, &
+                                  pres_scale, temp_scale, saln_scale)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
+  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
+  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> PSU].
