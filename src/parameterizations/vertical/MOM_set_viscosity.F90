@@ -167,6 +167,47 @@ type, bind(C) :: set_visc_forces_C
   type(RealArray_C) :: tauy !< meridional wind stress [R L Z T-2 ~> Pa]
 end type set_visc_forces_C
 
+!> A container-based shadow of the vertvisc_type fields written within the set_viscous_BBL and
+!! set_viscous_ML call trees, so that they can be bridge-ready without converting the shared
+!! vertvisc_type itself.
+type :: set_visc_visc_type
+  type(RealArray_t) :: bbl_thick_u_a !< The bottom boundary layer thickness at the u-points [Z ~> m].
+  type(RealArray_t) :: bbl_thick_v_a !< The bottom boundary layer thickness at the v-points [Z ~> m].
+  type(RealArray_t) :: kv_bbl_u_a    !< The bottom boundary layer viscosity at the u-points [H Z T-1 ~> m2 s-1 or Pa s]
+  type(RealArray_t) :: kv_bbl_v_a    !< The bottom boundary layer viscosity at the v-points [H Z T-1 ~> m2 s-1 or Pa s]
+  type(RealArray_t) :: nkml_visc_u_a !< The number of layers in the viscous surface mixed layer at u-points [nondim].
+                                     !! This is not an integer because there may be fractional layers, and it is stored
+                                     !! in terms of layers, not depth, to facilitate the movement of the viscous
+                                     !! boundary layer with the flow.
+  type(RealArray_t) :: nkml_visc_v_a !< The number of layers in the viscous surface mixed layer at v-points [nondim].
+  type(RealArray_t) :: Ray_u_a       !< The Rayleigh drag velocity to be applied to each layer at u-points
+                                     !! [H T-1 ~> m s-1 or Pa s m-1].
+  type(RealArray_t) :: Ray_v_a       !< The Rayleigh drag velocity to be applied to each layer at v-points
+                                     !! [H T-1 ~> m s-1 or Pa s m-1].
+contains
+  procedure :: build_from => set_visc_visc_build_from !< Copy in the allocated fields
+  procedure :: copy_back  => set_visc_visc_copy_back  !< Copy out the allocated fields and free
+  procedure :: free       => set_visc_visc_free       !< Free every allocated field
+end type set_visc_visc_type
+
+!> bind(C) mirror of set_visc_visc_type, one RealArray_C per container (same order as
+!! set_visc_visc_type itself).
+type, bind(C) :: set_visc_visc_C
+  type(RealArray_C) :: bbl_thick_u   !< The bottom boundary layer thickness at the u-points [Z ~> m].
+  type(RealArray_C) :: bbl_thick_v   !< The bottom boundary layer thickness at the v-points [Z ~> m].
+  type(RealArray_C) :: kv_bbl_u      !< The bottom boundary layer viscosity at the u-points [H Z T-1 ~> m2 s-1 or Pa s]
+  type(RealArray_C) :: kv_bbl_v      !< The bottom boundary layer viscosity at the v-points [H Z T-1 ~> m2 s-1 or Pa s]
+  type(RealArray_C) :: nkml_visc_u   !< The number of layers in the viscous surface mixed layer at u-points [nondim].
+                                     !! This is not an integer because there may be fractional layers, and it is stored
+                                     !! in terms of layers, not depth, to facilitate the movement of the viscous
+                                     !! boundary layer with the flow.
+  type(RealArray_C) :: nkml_visc_v   !< The number of layers in the viscous surface mixed layer at v-points [nondim].
+  type(RealArray_C) :: Ray_u         !< The Rayleigh drag velocity to be applied to each layer at u-points
+                                     !! [H T-1 ~> m s-1 or Pa s m-1].
+  type(RealArray_C) :: Ray_v         !< The Rayleigh drag velocity to be applied to each layer at v-points
+                                     !! [H T-1 ~> m s-1 or Pa s m-1].
+end type set_visc_visc_C
+
 contains
 
 !> Calculates the thickness of the bottom boundary layer and the viscosity within that layer.
@@ -191,6 +232,7 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
 
   ! Local variables
   real :: dz(SZI_(G),SZJ_(G),SZK_(GV)) ! Height change across layers [Z ~> m]
+  type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_BBL_TR
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(BBL): "//&
          "Module must be initialized before it is used.")
@@ -215,7 +257,9 @@ subroutine set_viscous_BBL(u, v, h, tv, visc, G, GV, US, CS, pbv)
   ! Find the vertical distances across layers.
   call thickness_to_dz(h, tv, dz, G, GV, US, halo_size=1, do_offload=.true.)
 
-  call set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
+  call visc_a%build_from(visc)
+  call set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
+  call visc_a%copy_back(visc)
 
 ! Offer diagnostics for averaging
   if (CS%id_bbl_thick_u > 0) &
@@ -254,7 +298,7 @@ end subroutine set_viscous_BBL
 
 !> The implementation of set_viscous_BBL (the root of its call tree): calculates the thickness of
 !! the bottom boundary layer and the viscosity within that layer.
-subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
+subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc_a, G, GV, US, CS, pbv)
   type(ocean_grid_type),    intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type),  intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),    intent(in)    :: US   !< A dimensional unit scaling type
@@ -269,7 +313,7 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
   type(thermo_var_ptrs),    intent(in)    :: tv   !< A structure containing pointers to any
                                                   !! available thermodynamic fields. Absent fields
                                                   !! have NULL pointers.
-  type(vertvisc_type),      intent(inout) :: visc !< A structure containing vertical viscosities and
+  type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
                                                   !! related fields.
   type(set_visc_CS),        intent(inout) :: CS   !< The control structure returned by a previous
                                                   !! call to set_visc_init.
@@ -436,6 +480,12 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
   integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, m, n, K2, nkmb, nkml, jstart
   integer :: is_OBC, ie_OBC, js_OBC, je_OBC
   type(ocean_OBC_type), pointer :: OBC => NULL()
+  real, dimension(:,:,:), contiguous, pointer :: Ray_u, Ray_v ! The Rayleigh drag velocities at u- and v-points
+                                                             ! [H T-1 ~> m s-1 or Pa s m-1]
+  real, dimension(:,:), contiguous, pointer :: bbl_thick_u, bbl_thick_v ! The bottom boundary layer thicknesses
+                                                                        ! at u- and v-points [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: kv_bbl_u, kv_bbl_v ! The bottom boundary layer viscosities at u-
+                                                    ! and v-points [H Z T-1 ~> m2 s-1 or Pa s]
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
@@ -448,6 +498,13 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
 
   use_BBL_EOS = associated(tv%eqn_of_state) .and. CS%BBL_use_EOS
   OBC => CS%OBC
+  nullify(Ray_u, Ray_v, bbl_thick_u, bbl_thick_v, kv_bbl_u, kv_bbl_v)
+  if (visc_a%Ray_u_a%associated()) call visc_a%Ray_u_a%view(Ray_u)
+  if (visc_a%Ray_v_a%associated()) call visc_a%Ray_v_a%view(Ray_v)
+  if (visc_a%bbl_thick_u_a%associated()) call visc_a%bbl_thick_u_a%view(bbl_thick_u)
+  if (visc_a%bbl_thick_v_a%associated()) call visc_a%bbl_thick_v_a%view(bbl_thick_v)
+  if (visc_a%kv_bbl_u_a%associated()) call visc_a%kv_bbl_u_a%view(kv_bbl_u)
+  if (visc_a%kv_bbl_v_a%associated()) call visc_a%kv_bbl_v_a%view(kv_bbl_v)
 
   if (.not.CS%bottomdragmap) then
     cdrag_sqrt = sqrt(CS%cdrag)
@@ -550,14 +607,14 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
   endif
 
   ! Resetting Ray_[uv] is required by body force drag.
-  if (allocated(visc%Ray_u)) then
+  if (associated(Ray_u)) then
     do concurrent (k=1:nz, j=G%jsd:G%jed, i=G%isdB:G%iedB)
-      visc%Ray_u(i,j,k) = 0.0
+      Ray_u(i,j,k) = 0.0
     enddo
   endif
-  if (allocated(visc%Ray_v)) then
+  if (associated(Ray_v)) then
     do concurrent (k=1:nz, j=G%jsdB:G%jedB, i=G%isd:G%ied)
-      visc%Ray_v(i,j,k) = 0.0
+      Ray_v(i,j,k) = 0.0
     enddo
   endif
 
@@ -1157,13 +1214,13 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
           if (m==1) then
             if (Rayleigh > 0.0) then
               v_at_u = set_v_at_u(v, h, G, GV, i, j, k, mask_v, OBC)
-              visc%Ray_u(I,j,k) = Rayleigh * sqrt(u(I,j,k)*u(I,j,k) + v_at_u*v_at_u + u2_bg(I,j))
-            else ; visc%Ray_u(I,j,k) = 0.0 ; endif
+              Ray_u(I,j,k) = Rayleigh * sqrt(u(I,j,k)*u(I,j,k) + v_at_u*v_at_u + u2_bg(I,j))
+            else ; Ray_u(I,j,k) = 0.0 ; endif
           else
             if (Rayleigh > 0.0) then
               u_at_v = set_u_at_v(u, h, G, GV, i, j, k, mask_u, OBC)
-              visc%Ray_v(i,J,k) = Rayleigh * sqrt(v(i,J,k)*v(i,J,k) + u_at_v*u_at_v + u2_bg(i,j))
-            else ; visc%Ray_v(i,J,k) = 0.0 ; endif
+              Ray_v(i,J,k) = Rayleigh * sqrt(v(i,J,k)*v(i,J,k) + u_at_v*u_at_v + u2_bg(i,j))
+            else ; Ray_v(i,J,k) = 0.0 ; endif
           endif
 
         enddo ! k loop to determine visc%Ray_[uv].
@@ -1230,9 +1287,9 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
             cdrag_conv = cdrag_L_to_H
           endif
           if (m==1) then
-            visc%Ray_u(I,j,k) = visc%Ray_u(I,j,k) + (cdrag_conv * umag_avg(I,j)) * h_bbl_fr
+            Ray_u(I,j,k) = Ray_u(I,j,k) + (cdrag_conv * umag_avg(I,j)) * h_bbl_fr
           else
-            visc%Ray_v(i,J,k) = visc%Ray_v(i,J,k) + (cdrag_conv * umag_avg(i,j)) * h_bbl_fr
+            Ray_v(i,J,k) = Ray_v(i,J,k) + (cdrag_conv * umag_avg(i,j)) * h_bbl_fr
           endif
           h_sum = h_sum + h_at_vel(i,j,k)
           if (h_sum >= h_bbl_drag(i,j)) exit ! The top of this layer is above the drag zone.
@@ -1243,11 +1300,11 @@ subroutine set_viscous_BBL_TR(u, v, h, dz, tv, visc, G, GV, US, CS, pbv)
 
       kv_bbl = max(CS%Kv_BBL_min, kv_bbl)
       if (m==1) then
-        visc%bbl_thick_u(I,j) = bbl_thick
-        if (allocated(visc%Kv_bbl_u)) visc%Kv_bbl_u(I,j) = kv_bbl
+        bbl_thick_u(I,j) = bbl_thick
+        if (associated(Kv_bbl_u)) Kv_bbl_u(I,j) = kv_bbl
       else
-        visc%bbl_thick_v(i,J) = bbl_thick
-        if (allocated(visc%Kv_bbl_v)) visc%Kv_bbl_v(i,J) = kv_bbl
+        bbl_thick_v(i,J) = bbl_thick
+        if (associated(Kv_bbl_v)) Kv_bbl_v(i,J) = kv_bbl
       endif
     endif ; enddo ; enddo ! end of i & j loops
   enddo ! end of m loop
@@ -2074,6 +2131,7 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
                 ! calculated using the Boussinesq reference density or the time-evolving
                 ! surface density in non-Boussinesq mode [H T-1 ~> m s-1 or kg m-2 s-1]
   type(set_visc_forces_type) :: forces_a ! Copies of the mech_forcing fields used by set_viscous_ML_TR
+  type(set_visc_visc_type) :: visc_a ! Copies of the vertvisc_type fields written by set_viscous_ML_TR
 
   if (.not.CS%initialized) call MOM_error(FATAL,"MOM_set_viscosity(visc_ML): "//&
          "Module must be initialized before it is used.")
@@ -2093,7 +2151,9 @@ subroutine set_viscous_ML(u, v, h, tv, forces, visc, dt, G, GV, US, CS)
   call find_ustar(forces, tv, U_star_2d, G, GV, US, halo=1, H_T_units=.true.)
 
   call forces_a%build_from(forces)
-  call set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, US, CS)
+  call visc_a%build_from(visc)
+  call set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS)
+  call visc_a%copy_back(visc)
   call forces_a%free()
   if (associated(forces%frac_shelf_u)) &
     call set_viscous_ML_shelf(u, v, h, tv, forces, visc, G, GV, US, CS)
@@ -2110,7 +2170,7 @@ end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, US, CS)
+subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc_a, dt, G, GV, US, CS)
   type(ocean_grid_type),   intent(inout) :: G    !< The ocean's grid structure.
   type(verticalGrid_type), intent(in)    :: GV   !< The ocean's vertical grid structure.
   type(unit_scale_type),   intent(in)    :: US   !< A dimensional unit scaling type
@@ -2129,7 +2189,7 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
                                                       !! calculated using the Boussinesq reference density or the
                                                       !! time-evolving surface density in non-Boussinesq mode
                                                       !! [H T-1 ~> m s-1 or kg m-2 s-1]
-  type(vertvisc_type),     intent(inout) :: visc !< A structure containing vertical viscosities and
+  type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
                                                  !! related fields.
   real,                    intent(in)    :: dt   !< Time increment [T ~> s].
   type(set_visc_CS),       intent(inout) :: CS   !< The control structure returned by a previous
@@ -2197,6 +2257,8 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
   integer :: i, j, k, is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, K2, nkmb, nkml
   real, dimension(:,:), contiguous, pointer :: taux, tauy ! The zonal and meridional wind stresses
                                                           ! [R L Z T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: nkml_visc_u, nkml_visc_v ! The number of layers in the viscous
+                                                          ! surface mixed layer at u- and v-points [nondim]
 
   is = G%isc ; ie = G%iec ; js = G%jsc ; je = G%jec ; nz = GV%ke
   Isq = G%isc-1 ; Ieq = G%IecB ; Jsq = G%jsc-1 ; Jeq = G%JecB
@@ -2209,22 +2271,24 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
   h_tiny = 2.0*GV%Angstrom_H + h_neglect
   g_H_Rho0 = (GV%g_Earth*GV%H_to_Z) / (GV%Rho0)
 
-  nullify(taux, tauy)
+  nullify(taux, tauy, nkml_visc_u, nkml_visc_v)
   if (CS%dynamic_viscous_ML) then
+    call visc_a%nkml_visc_u_a%view(nkml_visc_u)
+    call visc_a%nkml_visc_v_a%view(nkml_visc_v)
     call forces_a%taux_a%view(taux)
     call forces_a%tauy_a%view(tauy)
   endif
 
-  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
-  !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d)
+  !$OMP                                     js,je,Isq,Ieq,nz,nkml,U_star_2d,nkml_visc_u)
   do j=js,je  ! u-point loop
     if (CS%dynamic_viscous_ML) then
       do_any = .false.
       do I=Isq,Ieq
         htot(I) = 0.0
         if (G%mask2dCu(I,j) < 0.5) then
-          do_i(I) = .false. ; visc%nkml_visc_u(I,j) = nkml
+          do_i(I) = .false. ; nkml_visc_u(I,j) = nkml
         else
           do_i(I) = .true. ; do_any = .true.
           k_massive(I) = nkml
@@ -2290,10 +2354,10 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
               if (gHprime > 0.0) then
                 RiBulk = CS%bulk_Ri_ML * exp(-htot(I) * Idecay_len_TKE(I))
                 if (RiBulk * Uh2 <= (htot(I)**2) * gHprime) then
-                  visc%nkml_visc_u(I,j) = real(k_massive(I))
+                  nkml_visc_u(I,j) = real(k_massive(I))
                   do_i(I) = .false.
                 elseif (RiBulk * Uh2 <= (htot(I) + hlay)**2 * gHprime) then
-                  visc%nkml_visc_u(I,j) = real(k-1) + &
+                  nkml_visc_u(I,j) = real(k-1) + &
                     ( sqrt(RiBulk * Uh2 / gHprime) - htot(I) ) / hlay
                   do_i(I) = .false.
                 endif
@@ -2322,22 +2386,22 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
       enddo ; endif
 
       if (do_any) then ; do I=Isq,Ieq ; if (do_i(I)) then
-        visc%nkml_visc_u(I,j) = k_massive(I)
+        nkml_visc_u(I,j) = k_massive(I)
       endif ; enddo ; endif
     endif ! dynamic_viscous_ML
 
   enddo ! j-loop at u-points
 
-  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,visc,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
+  !$OMP parallel do default(private) shared(u,v,h,tv,taux,tauy,dt,G,GV,US,CS,use_EOS,dt_Rho0, &
   !$OMP                                     nonBous_ML,h_neglect,h_tiny,g_H_Rho0, &
-  !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d)
+  !$OMP                                     is,ie,Jsq,Jeq,nz,nkml,U_star_2d,nkml_visc_v)
   do J=Jsq,Jeq  ! v-point loop
     if (CS%dynamic_viscous_ML) then
       do_any = .false.
       do i=is,ie
         htot(i) = 0.0
         if (G%mask2dCv(i,J) < 0.5) then
-          do_i(i) = .false. ; visc%nkml_visc_v(i,J) = nkml
+          do_i(i) = .false. ; nkml_visc_v(i,J) = nkml
         else
           do_i(i) = .true. ; do_any = .true.
           k_massive(i) = nkml
@@ -2405,10 +2469,10 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
               if (gHprime > 0.0) then
                 RiBulk = CS%bulk_Ri_ML * exp(-htot(i) * Idecay_len_TKE(i))
                 if (RiBulk * Uh2 <= htot(i)**2 * gHprime) then
-                  visc%nkml_visc_v(i,J) = real(k_massive(i))
+                  nkml_visc_v(i,J) = real(k_massive(i))
                   do_i(i) = .false.
                 elseif (RiBulk * Uh2 <= (htot(i) + hlay)**2 * gHprime) then
-                  visc%nkml_visc_v(i,J) = real(k-1) + &
+                  nkml_visc_v(i,J) = real(k-1) + &
                     ( sqrt(RiBulk * Uh2 / gHprime) - htot(i) ) / hlay
                   do_i(i) = .false.
                 endif
@@ -2437,7 +2501,7 @@ subroutine set_viscous_ML_TR(u, v, h, tv, forces_a, U_star_2d, visc, dt, G, GV, 
       enddo ; endif
 
       if (do_any) then ; do i=is,ie ; if (do_i(i)) then
-        visc%nkml_visc_v(i,J) = k_massive(i)
+        nkml_visc_v(i,J) = k_massive(i)
       endif ; enddo ; endif
 
     endif ! dynamic_viscous_ML
@@ -3631,6 +3695,136 @@ subroutine record_set_visc_forces(rec, prefix, forces_a, suffix)
     call rec%add(prefix//"_tauy"//suffix, forces_a%tauy_a)
   endif
 end subroutine record_set_visc_forces
+
+!> Allocates a container for, and copies in, each allocated vertvisc_type field written by the
+!! set_viscous_BBL or set_viscous_ML call tree.
+subroutine set_visc_visc_build_from(this, visc)
+  class(set_visc_visc_type), intent(inout) :: this !< Copies of the vertvisc_type fields written by
+                                                   !! the set_viscous_BBL and set_viscous_ML call trees
+  type(vertvisc_type),       intent(in)    :: visc !< A structure containing vertical viscosities and
+                                                   !! related fields.
+
+  if (allocated(visc%bbl_thick_u)) then
+    call this%bbl_thick_u_a%alloc(lb=LBOUND(visc%bbl_thick_u), ub=UBOUND(visc%bbl_thick_u), source=visc%bbl_thick_u)
+    call this%bbl_thick_v_a%alloc(lb=LBOUND(visc%bbl_thick_v), ub=UBOUND(visc%bbl_thick_v), source=visc%bbl_thick_v)
+    call this%kv_bbl_u_a%alloc(lb=LBOUND(visc%kv_bbl_u), ub=UBOUND(visc%kv_bbl_u), source=visc%kv_bbl_u)
+    call this%kv_bbl_v_a%alloc(lb=LBOUND(visc%kv_bbl_v), ub=UBOUND(visc%kv_bbl_v), source=visc%kv_bbl_v)
+  endif
+  if (allocated(visc%Ray_u)) then
+    call this%Ray_u_a%alloc(lb=LBOUND(visc%Ray_u), ub=UBOUND(visc%Ray_u), source=visc%Ray_u)
+    call this%Ray_v_a%alloc(lb=LBOUND(visc%Ray_v), ub=UBOUND(visc%Ray_v), source=visc%Ray_v)
+  endif
+  if (allocated(visc%nkml_visc_u)) then
+    call this%nkml_visc_u_a%alloc(lb=LBOUND(visc%nkml_visc_u), ub=UBOUND(visc%nkml_visc_u), source=visc%nkml_visc_u)
+    call this%nkml_visc_v_a%alloc(lb=LBOUND(visc%nkml_visc_v), ub=UBOUND(visc%nkml_visc_v), source=visc%nkml_visc_v)
+  endif
+end subroutine set_visc_visc_build_from
+
+!> Copies each allocated container back into its vertvisc_type field, then frees every container.
+subroutine set_visc_visc_copy_back(this, visc)
+  class(set_visc_visc_type), intent(inout) :: this !< Copies of the vertvisc_type fields written by
+                                                   !! the set_viscous_BBL and set_viscous_ML call trees
+  type(vertvisc_type),       intent(inout) :: visc !< A structure containing vertical viscosities and
+                                                   !! related fields.
+
+  if (this%bbl_thick_u_a%associated()) then
+    call this%bbl_thick_u_a%copy2F(visc%bbl_thick_u)
+    call this%bbl_thick_v_a%copy2F(visc%bbl_thick_v)
+    call this%kv_bbl_u_a%copy2F(visc%kv_bbl_u)
+    call this%kv_bbl_v_a%copy2F(visc%kv_bbl_v)
+  endif
+  if (this%Ray_u_a%associated()) then
+    call this%Ray_u_a%copy2F(visc%Ray_u)
+    call this%Ray_v_a%copy2F(visc%Ray_v)
+  endif
+  if (this%nkml_visc_u_a%associated()) then
+    call this%nkml_visc_u_a%copy2F(visc%nkml_visc_u)
+    call this%nkml_visc_v_a%copy2F(visc%nkml_visc_v)
+  endif
+  call this%free()
+end subroutine set_visc_visc_copy_back
+
+!> Frees the containers of the vertvisc_type fields written by the set_viscous_BBL and
+!! set_viscous_ML call trees.
+subroutine set_visc_visc_free(this)
+  class(set_visc_visc_type), intent(inout) :: this !< Copies of the vertvisc_type fields written by
+                                                   !! the set_viscous_BBL and set_viscous_ML call trees
+
+  call this%bbl_thick_u_a%free() ; call this%bbl_thick_v_a%free()
+  call this%kv_bbl_u_a%free() ; call this%kv_bbl_v_a%free()
+  call this%nkml_visc_u_a%free() ; call this%nkml_visc_v_a%free()
+  call this%Ray_u_a%free() ; call this%Ray_v_a%free()
+end subroutine set_visc_visc_free
+
+!> Converts a set_visc_visc_type to its bind(C) mirror.
+#ifdef _TIM
+function set_visc_visc_to_c(visc_a) result(cdesc)
+  type(set_visc_visc_type), target, intent(in) :: visc_a !< Copies of the vertvisc_type fields written by
+                                                         !! the set_viscous_BBL and set_viscous_ML call trees
+  type(set_visc_visc_C) :: cdesc !< bind(C) mirror of visc_a
+  cdesc%bbl_thick_u = visc_a%bbl_thick_u_a%to_c()
+  cdesc%bbl_thick_v = visc_a%bbl_thick_v_a%to_c()
+  cdesc%kv_bbl_u = visc_a%kv_bbl_u_a%to_c()
+  cdesc%kv_bbl_v = visc_a%kv_bbl_v_a%to_c()
+  cdesc%nkml_visc_u = visc_a%nkml_visc_u_a%to_c()
+  cdesc%nkml_visc_v = visc_a%nkml_visc_v_a%to_c()
+  cdesc%Ray_u = visc_a%Ray_u_a%to_c()
+  cdesc%Ray_v = visc_a%Ray_v_a%to_c()
+end function set_visc_visc_to_c
+#endif
+
+!> Records which arrays in a set_visc_visc_type are allocated (with an empty suffix), or the
+!! values of the allocated ones (with a non-empty suffix), in a capture file.
+subroutine record_set_visc_visc(rec, prefix, visc_a, suffix)
+  type(io_recorder),        intent(inout) :: rec    !< The capture file being written
+  character(len=*),         intent(in)    :: prefix !< The start of each record name
+  type(set_visc_visc_type), intent(in)    :: visc_a !< Copies of the vertvisc_type fields written by
+                                                    !! the set_viscous_BBL and set_viscous_ML call trees
+  character(len=*),         intent(in)    :: suffix !< The end of each value record name,
+                                                    !! or empty to record which arrays
+                                                    !! are allocated
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_bbl_thick_u_allocated", visc_a%bbl_thick_u_a%associated())
+  elseif (visc_a%bbl_thick_u_a%associated()) then
+    call rec%add(prefix//"_bbl_thick_u"//suffix, visc_a%bbl_thick_u_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_bbl_thick_v_allocated", visc_a%bbl_thick_v_a%associated())
+  elseif (visc_a%bbl_thick_v_a%associated()) then
+    call rec%add(prefix//"_bbl_thick_v"//suffix, visc_a%bbl_thick_v_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_kv_bbl_u_allocated", visc_a%kv_bbl_u_a%associated())
+  elseif (visc_a%kv_bbl_u_a%associated()) then
+    call rec%add(prefix//"_kv_bbl_u"//suffix, visc_a%kv_bbl_u_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_kv_bbl_v_allocated", visc_a%kv_bbl_v_a%associated())
+  elseif (visc_a%kv_bbl_v_a%associated()) then
+    call rec%add(prefix//"_kv_bbl_v"//suffix, visc_a%kv_bbl_v_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_nkml_visc_u_allocated", visc_a%nkml_visc_u_a%associated())
+  elseif (visc_a%nkml_visc_u_a%associated()) then
+    call rec%add(prefix//"_nkml_visc_u"//suffix, visc_a%nkml_visc_u_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_nkml_visc_v_allocated", visc_a%nkml_visc_v_a%associated())
+  elseif (visc_a%nkml_visc_v_a%associated()) then
+    call rec%add(prefix//"_nkml_visc_v"//suffix, visc_a%nkml_visc_v_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_Ray_u_allocated", visc_a%Ray_u_a%associated())
+  elseif (visc_a%Ray_u_a%associated()) then
+    call rec%add(prefix//"_Ray_u"//suffix, visc_a%Ray_u_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_Ray_v_allocated", visc_a%Ray_v_a%associated())
+  elseif (visc_a%Ray_v_a%associated()) then
+    call rec%add(prefix//"_Ray_v"//suffix, visc_a%Ray_v_a)
+  endif
+end subroutine record_set_visc_visc
 
 !> \namespace mom_set_visc
 !!
