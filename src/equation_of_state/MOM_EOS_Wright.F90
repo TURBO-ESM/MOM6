@@ -458,16 +458,16 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
                                                 !! layer divided by the y grid spacing [R L2 T-2 ~> Pa].
   type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m].
   type(RealArray_t),    intent(in)  :: SSH_a     !< The sea surface height [Z ~> m]
-  real,       optional, intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  real,                 intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
-  real,       optional, intent(in)  :: rho_scale !< A multiplicative factor by which to scale density
+  real,                 intent(in)  :: rho_scale !< A multiplicative factor by which to scale density
                                                  !! from kg m-3 to the desired units [R m3 kg-1 ~> 1]
-  real,       optional, intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
                                                  !! into Pa [Pa T2 R-1 L-2 ~> 1].
-  real,       optional, intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
+  real,                 intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
                             !! temperature into degC [degC C-1 ~> 1]
-  real,       optional, intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
                             !! into PSU [PSU S-1 ~> 1].
   type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
@@ -560,19 +560,10 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
     is = bxH0%idxS(1) ; ie = bxH0%idxE(1)
     js = bxH0%idxS(2) ; je = bxH0%idxE(2)
 
-    if (present(pres_scale)) then
-      GxRho = pres_scale * G_e * rho_0 ; g_Earth = pres_scale * G_e
-      Pa_to_RL2_T2 = 1.0 / pres_scale
-    else
-      GxRho = G_e * rho_0 ; g_Earth = G_e
-      Pa_to_RL2_T2 = 1.0
-    endif
-    if (present(rho_scale)) then
-      g_Earth = g_Earth * rho_scale
-      rho_ref_mks = rho_ref / rho_scale ; I_Rho = rho_scale / rho_0
-    else
-      rho_ref_mks = rho_ref ; I_Rho = 1.0 / rho_0
-    endif
+    GxRho = pres_scale * G_e * rho_0 ; g_Earth = pres_scale * G_e
+    Pa_to_RL2_T2 = 1.0 / pres_scale
+    g_Earth = g_Earth * rho_scale
+    rho_ref_mks = rho_ref / rho_scale ; I_Rho = rho_scale / rho_0
     !$omp target enter data map(alloc: z0pres, al0_2d, p0_2d, lambda_2d, intz)
     if (Z_0p_a%associated()) then
       do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
@@ -588,25 +579,22 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
     b1s = b1 ; b2s = b2 ; b3s = b3 ; b4s = b4 ; b5s = b5
     c1s = c1 ; c2s = c2 ; c3s = c3 ; c4s = c4 ; c5s = c5
 
-    if (present(temp_scale)) then ; if (temp_scale /= 1.0) then
+    if (temp_scale /= 1.0) then
       a1s = a1s * temp_scale
       b1s = b1s * temp_scale    ; b2s = b2s * temp_scale**2
       b3s = b3s * temp_scale**3 ; b5s = b5s * temp_scale
       c1s = c1s * temp_scale    ; c2s = c2s * temp_scale**2
       c3s = c3s * temp_scale**3 ; c5s = c5s * temp_scale
-    endif ; endif
+    endif
 
-    if (present(saln_scale)) then ; if (saln_scale /= 1.0) then
+    if (saln_scale /= 1.0) then
       a2s = a2s * saln_scale
       b4s = b4s * saln_scale ; b5s = b5s * saln_scale
       c4s = c4s * saln_scale ; c5s = c5s * saln_scale
-    endif ; endif
-
-    do_massWeight = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
     endif
+
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
 
     do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       al0_2d(i,j) = (a0 + a1s*T(i,j)) + a2s*S(i,j)
@@ -768,21 +756,21 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_r
                                                  !! geopotential anomaly at the top and bottom of
                                                  !! the layer divided by the y grid spacing
                                                  !! [L2 T-2 ~> m2 s-2].
-  integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate
+  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate
                                                  !! dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a  !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  real,       optional, intent(in)  :: dP_neglect !< A miniscule pressure change with
+  real,                 intent(in)  :: dP_neglect !< A miniscule pressure change with
                                                  !! the same units as p_t [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
-  real,       optional, intent(in)  :: SV_scale  !< A multiplicative factor by which to scale specific
+  real,                 intent(in)  :: SV_scale  !< A multiplicative factor by which to scale specific
                             !! volume from m3 kg-1 to the desired units [kg m-3 R-1 ~> 1]
-  real,       optional, intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
                             !! into Pa [Pa T2 R-1 L-2 ~> 1].
-  real,       optional, intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
+  real,                 intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
                             !! temperature into degC [degC C-1 ~> 1]
-  real,       optional, intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
                             !! into PSU [PSU S-1 ~> 1].
 
   ! Local variables
@@ -861,43 +849,40 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_r
     endif
 
     Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
+    halo = MAX(halo_size,0)
     ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
     if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
     if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
 
 
-    al0_scale = 1.0 ; if (present(SV_scale)) al0_scale = SV_scale
+    al0_scale = SV_scale
     p0_scale = 1.0
-    if (present(pres_scale)) then ; if (pres_scale /= 1.0) then
+    if (pres_scale /= 1.0) then
       p0_scale = 1.0 / pres_scale
-    endif ; endif
+    endif
     lam_scale = al0_scale * p0_scale
 
     a1s = a1 ; a2s = a2
     b1s = b1 ; b2s = b2 ; b3s = b3 ; b4s = b4 ; b5s = b5
     c1s = c1 ; c2s = c2 ; c3s = c3 ; c4s = c4 ; c5s = c5
 
-    if (present(temp_scale)) then ; if (temp_scale /= 1.0) then
+    if (temp_scale /= 1.0) then
       a1s = a1s * temp_scale
       b1s = b1s * temp_scale    ; b2s = b2s * temp_scale**2
       b3s = b3s * temp_scale**3 ; b5s = b5s * temp_scale
       c1s = c1s * temp_scale    ; c2s = c2s * temp_scale**2
       c3s = c3s * temp_scale**3 ; c5s = c5s * temp_scale
-    endif ; endif
+    endif
 
-    if (present(saln_scale)) then ; if (saln_scale /= 1.0) then
+    if (saln_scale /= 1.0) then
       a2s = a2s * saln_scale
       b4s = b4s * saln_scale ; b5s = b5s * saln_scale
       c4s = c4s * saln_scale ; c5s = c5s * saln_scale
-    endif ; endif
-
-    do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-      massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
     endif
+
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
+    massWeight_bug = BTEST(MassWghtInterp, 3)   ! True if the 8 bit is set
 
     !  alpha(j) = (lambda + al0*(pressure(j) + p0)) / (pressure(j) + p0)
     do j=jsh,jeh ; do i=ish,ieh

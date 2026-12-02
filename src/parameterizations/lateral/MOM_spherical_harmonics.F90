@@ -59,7 +59,7 @@ subroutine spherical_harmonics_forward(bxH0, CS, var_a, Snm_Re, Snm_Im, Nd, tmp_
                                                        !! the same arbitrary units as var [a] or [A ~> a]
   integer,     optional, intent(in)    :: Nd           !< Maximum degree of the spherical harmonics
                                                        !! overriding ndegree in the CS [nondim]
-  real,        optional, intent(in)    :: tmp_scale    !< A temporary rescaling factor to convert
+  real,                  intent(in)    :: tmp_scale    !< A temporary rescaling factor to convert
                                                        !! var to MKS units during the reproducing
                                                        !! sums [a A-1 ~> 1]
   ! local variables

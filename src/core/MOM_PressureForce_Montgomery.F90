@@ -437,7 +437,9 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
     enddo ; enddo
     if (use_EOS) then
       call int_specific_vol_dp_TR(bxH0, bxQ0, 1, nz, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
-                                  intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, P_surf_a=P_surf_a)
+                                  intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, &
+                                  P_surf_a=P_surf_a, dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., &
+                                  p_nv=0.0)
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do k=1,nz ; do i=Isq,Ieq+1
         SSH(i,j) = SSH(i,j) + I_gEarth * dz_geo(i,j,k)
@@ -1030,7 +1032,7 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
   type(RealArray_t),                    intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each layer due
                                                             !! to free surface height anomalies
                                                             !! [L2 T-2 H-1 ~> m s-2].
-  type(RealArray_t),          optional, intent(in)  :: rho_star_a !< The layer densities (maybe compressibility
+  type(RealArray_t),                    intent(in)  :: rho_star_a !< The layer densities (maybe compressibility
                                                             !! compensated), times g/rho_0 [L2 Z-1 T-2 ~> m s-2].
   integer, intent(in) :: nkblock !< The number of vertical levels in each block for the variable density
                                  !! near-surface layer.  This is needed to determine whether rho_star is
@@ -1072,11 +1074,11 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
   call vgrid%g_prime_a%view(g_prime)
   call pbce_a%view(pbce)
   nullify(rho_star)
-  if (present(rho_star_a)) call rho_star_a%view(rho_star)
+  if (rho_star_a%associated()) call rho_star_a%view(rho_star)
   dz_neglect = vgrid%dZ_subroundoff
 
   if (use_EOS) then
-    if (present(rho_star_a)) then
+    if (rho_star_a%associated()) then
       do concurrent (j=Jsq:Jeq+1)
         do concurrent (i=Isq:Ieq+1)
           Ihtot(i,j) = vgrid%H_to_Z / ((e(i,j,1) - e(i,j,nz+1)) + dz_neglect)
@@ -1170,7 +1172,7 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
   type(RealArray_t),                    intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each
                                                           !! layer due to free surface height anomalies
                                                           !! [L2 H-1 T-2 ~> m4 kg-1 s-2].
-  type(RealArray_t),          optional, intent(in)  :: alpha_star_a !< The layer specific volumes
+  type(RealArray_t),                    intent(in)  :: alpha_star_a !< The layer specific volumes
                                                           !! (maybe compressibility compensated) [R-1 ~> m3 kg-1].
   ! Local variables
   real, dimension(:), contiguous, pointer :: Rlay ! vgrid%Rlay_a viewed as an array [R ~> kg m-3]
@@ -1211,13 +1213,13 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
   call vgrid%Rlay_a%view(Rlay)
   call pbce_a%view(pbce)
   nullify(alpha_star)
-  if (present(alpha_star_a)) call alpha_star_a%view(alpha_star)
+  if (alpha_star_a%associated()) call alpha_star_a%view(alpha_star)
 
   dP_dH = vgrid%g_Earth * vgrid%H_to_RZ
   dp_neglect = vgrid%g_Earth * vgrid%H_to_RZ * vgrid%H_subroundoff
 
   if (use_EOS) then
-    if (present(alpha_star_a)) then
+    if (alpha_star_a%associated()) then
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1
         do i=Isq,Ieq+1

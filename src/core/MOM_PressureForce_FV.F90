@@ -557,6 +557,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
                                                      ! intx_dza and inty_dza
   type(RealArray_t) :: p_top_a, p_bot_a ! Copies of p(:,:,1) and p(:,:,nz+1) passed to the density
                                         ! integrals
+  type(RealArray_t) :: alpha_star_a ! Never allocated: set_pbce_nonBouss gets no alpha_star from this form
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> kg m-2]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -756,7 +757,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       endif
     else
       call int_specific_vol_dp_TR(bxH0, bxQ0, 1, nz, tv_use%T_a, tv_use%S_a, p_a, alpha_ref, tv_a%eqn_of_state, dza_a, &
-                                  intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a=p_bot_a, P_surf_a=p_top_a, &
+                                  intp_dza_a, intx_dza_a, inty_dza_a, halo_size=0, bathyP_a=p_bot_a, P_surf_a=p_top_a, &
                                   dP_tiny=dp_neglect, MassWghtInterp=CS%MassWghtInterp, &
                                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
     endif
@@ -1250,7 +1251,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   endif
 
   if (pbce_a%associated()) then
-    call set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a)
+    call set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
   endif
 
   if (eta_a%associated()) then
@@ -1517,6 +1518,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
                                                      ! intx_dpa and inty_dpa
   type(RealArray_t) :: e_top_a ! A copy of e(:,:,1) passed to the density integrals
   type(RealArray_t) :: Z_0p_a ! The container holding Z_0p
+  type(RealArray_t) :: rho_star_a ! Never allocated: set_pbce_Bouss gets no rho_star from this form
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -2432,7 +2434,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
 
   if (pbce_a%associated()) then
     call set_pbce_Bouss(bxH0, bxQ0, e_a, tv_use, Gcore, vgrid, rho0_set_pbce, CS%GFS_scale, pbce_a, &
-                        nkblock=nkblock)
+                        rho_star_a, nkblock=nkblock)
   endif
 
   !$omp target exit data if (use_EOS) &

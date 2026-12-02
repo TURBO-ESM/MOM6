@@ -316,8 +316,8 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
                                                  !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: bathyT_a  !< The depth of the bathymetry [Z ~> m].
   type(RealArray_t),    intent(in)  :: SSH_a     !< The sea surface height [Z ~> m]
-  real,       optional, intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  real,                 intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
   type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
@@ -393,11 +393,8 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
       z0pres(:,:) = 0.0
     endif
 
-    do_massWeight = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-    endif
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
 
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       dz = z_t(i,j) - z_b(i,j)
@@ -545,12 +542,12 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha
                                                  !! geopotential anomaly at the top and bottom of
                                                  !! the layer divided by the y grid spacing
                                                  !! [L2 T-2 ~> m2 s-2]
-  integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
+  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a  !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  real,       optional, intent(in)  :: dP_neglect !< A miniscule pressure change with
+  real,                 intent(in)  :: dP_neglect !< A miniscule pressure change with
                                                  !! the same units as p_t [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
   ! Local variables
   real :: dRho          ! The density anomaly due to T, S and p [R ~> kg m-3]
@@ -611,17 +608,14 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha
     endif
 
     Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
+    halo = MAX(halo_size,0)
     ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
     if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
     if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
 
-    do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-      massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
-    endif
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
+    massWeight_bug = BTEST(MassWghtInterp, 3)   ! True if the 8 bit is set
 
     lambda = 0.0 ; if (dRho_dp/=0.0) lambda = 1.0 / dRho_dp
     do j=jsh,jeh ; do i=ish,ieh

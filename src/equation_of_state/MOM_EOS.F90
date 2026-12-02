@@ -1687,12 +1687,12 @@ subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a,
   type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the y grid spacing [L2 T-2 ~> m2 s-2]
-  integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
+  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  real,       optional, intent(in)  :: dP_tiny !< A miniscule pressure change with
+  real,                 intent(in)  :: dP_tiny !< A miniscule pressure change with
                             !! the same units as p_t [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                             !! mass weighting to interpolate T/S in integrals
 
   ! Local variables
@@ -1769,8 +1769,8 @@ subroutine analytic_int_density_dz(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_
                                           !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
-  real,       optional, intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  real,                 intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                           !! mass weighting to interpolate T/S in integrals
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
@@ -1811,7 +1811,8 @@ subroutine analytic_int_density_dz(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_
                                    pres_scale, temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
       else
         call int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
-                                   intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
+                                   intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                   rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, saln_scale=1.0, Z_0p_a=Z_0p_a)
       endif
     case (EOS_WRIGHT_FULL)
       rho_scale = EOS%kg_m3_to_R
@@ -1824,7 +1825,8 @@ subroutine analytic_int_density_dz(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_
       else
         call int_density_dz_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
                                         intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                        MassWghtInterp, Z_0p_a=Z_0p_a)
+                                        MassWghtInterp, rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, &
+                                        saln_scale=1.0, Z_0p_a=Z_0p_a)
       endif
     case (EOS_WRIGHT_REDUCED)
       rho_scale = EOS%kg_m3_to_R
@@ -1837,7 +1839,8 @@ subroutine analytic_int_density_dz(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_
       else
         call int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
                                        intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                       MassWghtInterp, Z_0p_a=Z_0p_a)
+                                       MassWghtInterp, rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, &
+                                       saln_scale=1.0, Z_0p_a=Z_0p_a)
       endif
     case default
       call MOM_error(FATAL, "No analytic integration option is available with this EOS!")

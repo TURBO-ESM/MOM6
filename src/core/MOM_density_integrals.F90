@@ -150,6 +150,22 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
+  real    :: dz_neglect_val ! dz_neglect, or 0 if it is absent [Z ~> m]
+  integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
+  logical :: MassWghtInterpVanOnly_val ! MassWghtInterpVanOnly, or false if it is absent
+  real    :: h_nv_val ! h_nv, or 0 if it is absent [Z ~> m]
+
+  dz_neglect_val = 0.0 ; if (present(dz_neglect)) dz_neglect_val = dz_neglect
+  MassWghtInterp_val = 0 ; if (present(MassWghtInterp)) MassWghtInterp_val = MassWghtInterp
+  MassWghtInterpVanOnly_val = .false.
+  if (present(MassWghtInterpVanOnly)) MassWghtInterpVanOnly_val = MassWghtInterpVanOnly
+  h_nv_val = 0.0 ; if (present(h_nv)) h_nv_val = h_nv
+  if (EOS_quadrature(EOS)) then
+    if (BTEST(MassWghtInterp_val, 0) .and. .not.present(bathyT)) call MOM_error(FATAL, &
+        "int_density_dz_generic: bathyT must be present if near-bottom mass weighting is in use.")
+    if (BTEST(MassWghtInterp_val, 1) .and. .not.present(SSH)) call MOM_error(FATAL, &
+        "int_density_dz_generic: SSH must be present if near-surface mass weighting is in use.")
+  endif
 
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
@@ -169,7 +185,8 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   if (present(Z_0p)) call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
 
   call int_density_dz_TR(bxH0, bxQ0, 1, 1, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, intx_dpa_a, &
-                         inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, MassWghtInterpVanOnly, h_nv)
+                         inty_dpa_a, bathyT_a, SSH_a, dz_neglect_val, MassWghtInterp_val, Z_0p_a, &
+                         MassWghtInterpVanOnly_val, h_nv_val)
 
   call dpa_a%view(view3d) ; dpa(:,:) = view3d(:,:,1)
   if (present(intz_dpa)) then ; call intz_dpa_a%view(view3d) ; intz_dpa(:,:) = view3d(:,:,1) ; endif
@@ -215,18 +232,19 @@ subroutine int_density_dz_TR(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, r
                                           !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
-  real,       optional, intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  real,                 intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+  real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
   if (EOS_quadrature(EOS)) then
     call int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
                                     intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
-                                    Z_0p_a=Z_0p_a, MassWghtInterpVanOnly=MassWghtInterpVanOnly, h_nv=h_nv)
+                                    use_inaccurate_form=.false., Z_0p_a=Z_0p_a, &
+                                    MassWghtInterpVanOnly=MassWghtInterpVanOnly, h_nv=h_nv)
   else
     call analytic_int_density_dz(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
                                  intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
@@ -269,13 +287,13 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, r
                                           !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
-  real,       optional, intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  real,                 intent(in)  :: dz_neglect !< A minuscule thickness change [Z ~> m]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
-  logical,    optional, intent(in)  :: use_inaccurate_form !< If true, uses an inaccurate form of
+  real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+  logical,              intent(in)  :: use_inaccurate_form !< If true, uses an inaccurate form of
                                           !! density anomalies, as was used prior to March 2018.
   type(RealArray_t),    intent(in)  :: Z_0p_a  !< The height at which the pressure is 0 [Z ~> m]
 
@@ -367,29 +385,13 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, r
       z0pres(:,:) = 0.0
     endif
     use_rho_ref = .true.
-    if (present(use_inaccurate_form)) then
-      if (use_inaccurate_form) use_rho_ref = .not. use_inaccurate_form
-    endif
+    if (use_inaccurate_form) use_rho_ref = .not. use_inaccurate_form
 
-    do_massWeight = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-      if (do_massWeight .and. .not.bathyT_a%associated()) call MOM_error(FATAL, &
-          "int_density_dz_generic: bathyT must be present if near-bottom mass weighting is in use.")
-      if (top_massWeight .and. .not.SSH_a%associated()) call MOM_error(FATAL, &
-          "int_density_dz_generic: SSH must be present if near-surface mass weighting is in use.")
-      if ((do_massWeight .or. top_massWeight) .and. .not.present(dz_neglect)) call MOM_error(FATAL, &
-          "int_density_dz_generic: dz_neglect must be present if mass weighting is in use.")
-    endif
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
     massWeightNVonlyToggle = 1.
-    if (present(MassWghtInterpVanOnly)) then
-      if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-    endif
-    h_nonvanished = 0.
-    if (present(h_nv)) then
-      h_nonvanished = h_nv
-    endif
+    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+    h_nonvanished = h_nv
 
     ! Set the loop ranges for equation of state calculations at various points.
     EOSdom_h5(1) = 1 ; EOSdom_h5(2) = 5*(Ieq-Isq+2)
@@ -605,16 +607,16 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
   type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer
                                            !! divided by the y grid spacing [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: use_inaccurate_form !< If true, uses an inaccurate form of
+  logical,              intent(in)  :: use_inaccurate_form !< If true, uses an inaccurate form of
                                            !! density anomalies, as was used prior to March 2018.
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+  real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
-  integer,    optional, intent(in)  :: niblock !< i-block size for horizontal blocking; 0 = full domain [nondim]
-  integer,    optional, intent(in)  :: njblock !< j-block size for horizontal blocking; 0 = full domain [nondim]
+  integer,              intent(in)  :: niblock !< i-block size for horizontal blocking; 0 = full domain [nondim]
+  integer,              intent(in)  :: njblock !< j-block size for horizontal blocking; 0 = full domain [nondim]
 
 ! This subroutine calculates (by numerical quadrature) integrals of
 ! pressure anomalies across layers, which are required for calculating the
@@ -662,20 +664,12 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
     enddo
   endif
   massWeightToggle = 0. ; TopWeightToggle = 0.
-  if (present(MassWghtInterp)) then
-    if (BTEST(MassWghtInterp, 0)) massWeightToggle = 1.
-    if (BTEST(MassWghtInterp, 1)) TopWeightToggle = 1.
-  endif
+  if (BTEST(MassWghtInterp, 0)) massWeightToggle = 1.
+  if (BTEST(MassWghtInterp, 1)) TopWeightToggle = 1.
   massWeightNVonlyToggle = 1.
-  if (present(MassWghtInterpVanOnly)) then
-    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-  endif
-  h_nonvanished = 0.
-  if (present(h_nv)) then
-    h_nonvanished = h_nv
-  endif
-  use_rho_ref = .true.
-  if (present(use_inaccurate_form)) use_rho_ref = .not. use_inaccurate_form
+  if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+  h_nonvanished = h_nv
+  use_rho_ref = .not. use_inaccurate_form
 
   use_varT = .false. !ensure initialized
   use_covarTS = .false.
@@ -687,8 +681,8 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
   endif
   ! 1. Compute vertical integrals
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
-  if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
-  if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
+  if (niblock > 0) ni_block = niblock
+  if (njblock > 0) nj_block = njblock
   call generic_plm_update_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                               z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
                               use_covarTS, use_varS, rho_ref, EOS)
@@ -696,8 +690,8 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
   ! 2. Compute horizontal integrals in the x direction
   if (intx_dpa_a%associated()) then
     ni_block = Ieq-Isq+1 ; nj_block = bxH0%idxE(2)-bxH0%idxS(2)+1
-    if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
-    if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
+    if (niblock > 0) ni_block = niblock
+    if (njblock > 0) nj_block = njblock
     call generic_plm_update_intx_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                      e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
@@ -707,8 +701,8 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
   ! 3. Compute horizontal integrals in the y direction
   if (inty_dpa_a%associated()) then
     ni_block = bxH0%idxE(1)-bxH0%idxS(1)+1 ; nj_block = Jeq-Jsq+1
-    if (present(niblock)) then ; if (niblock > 0) ni_block = niblock ; endif
-    if (present(njblock)) then ; if (njblock > 0) nj_block = njblock ; endif
+    if (niblock > 0) ni_block = niblock
+    if (njblock > 0) nj_block = njblock
     call generic_plm_update_inty_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                      e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
@@ -1425,11 +1419,11 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
   type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                            !! pressure anomaly at the top and bottom of the layer
                                            !! divided by the y grid spacing [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+  real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
 
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
@@ -1553,18 +1547,11 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
       z0pres(:,:) = 0.0
     endif
     massWeightToggle = 0. ; TopWeightToggle = 0.
-    if (present(MassWghtInterp)) then
-      if (BTEST(MassWghtInterp, 0)) massWeightToggle = 1.
-      if (BTEST(MassWghtInterp, 1)) TopWeightToggle = 1.
-    endif
+    if (BTEST(MassWghtInterp, 0)) massWeightToggle = 1.
+    if (BTEST(MassWghtInterp, 1)) TopWeightToggle = 1.
     massWeightNVonlyToggle = 1.
-    if (present(MassWghtInterpVanOnly)) then
-      if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-    endif
-    h_nonvanished = 0.
-    if (present(h_nv)) then
-      h_nonvanished = h_nv
-    endif
+    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+    h_nonvanished = h_nv
 
     ! In event PPM calculation is bypassed with use_PPM=False
     s6 = 0.
@@ -1926,6 +1913,24 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
+  integer :: halo_size_val ! halo_size, or 0 if it is absent
+  real    :: dP_tiny_val ! dP_tiny, or 0 if it is absent [R L2 T-2 ~> Pa]
+  integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
+  logical :: MassWghtInterpVanOnly_val ! MassWghtInterpVanOnly, or false if it is absent
+  real    :: p_nv_val ! p_nv, or 0 if it is absent [R L2 T-2 ~> Pa]
+
+  halo_size_val = 0 ; if (present(halo_size)) halo_size_val = halo_size
+  dP_tiny_val = 0.0 ; if (present(dP_tiny)) dP_tiny_val = dP_tiny
+  MassWghtInterp_val = 0 ; if (present(MassWghtInterp)) MassWghtInterp_val = MassWghtInterp
+  MassWghtInterpVanOnly_val = .false.
+  if (present(MassWghtInterpVanOnly)) MassWghtInterpVanOnly_val = MassWghtInterpVanOnly
+  p_nv_val = 0.0 ; if (present(p_nv)) p_nv_val = p_nv
+  if (EOS_quadrature(EOS)) then
+    if (BTEST(MassWghtInterp_val, 0) .and. .not.present(bathyP)) call MOM_error(FATAL, &
+        "int_spec_vol_dp_generic_pcm: bathyP must be present if near-bottom mass weighting is in use.")
+    if (BTEST(MassWghtInterp_val, 1) .and. .not.present(P_surf)) call MOM_error(FATAL, &
+        "int_spec_vol_dp_generic_pcm: P_surf must be present if near-surface mass weighting is in use.")
+  endif
 
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
@@ -1944,8 +1949,8 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   if (present(P_surf)) call P_surf_a%alloc(lb=LBOUND(P_surf), ub=UBOUND(P_surf), source=P_surf)
 
   call int_specific_vol_dp_TR(bxH0, bxQ0, 1, 1, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, intx_dza_a, &
-                              inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
-                              MassWghtInterpVanOnly, p_nv)
+                              inty_dza_a, halo_size_val, bathyP_a, P_surf_a, dP_tiny_val, MassWghtInterp_val, &
+                              MassWghtInterpVanOnly_val, p_nv_val)
 
   call dza_a%view(view3d) ; dza(:,:) = view3d(:,:,1)
   if (present(intp_dza)) then ; call intp_dza_a%view(view3d) ; intp_dza(:,:) = view3d(:,:,1) ; endif
@@ -1985,16 +1990,16 @@ subroutine int_specific_vol_dp_TR(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha
   type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the y grid spacing [L2 T-2 ~> m2 s-2]
-  integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
+  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  real,       optional, intent(in)  :: dP_tiny !< A minuscule pressure change with
+  real,                 intent(in)  :: dP_tiny !< A minuscule pressure change with
                             !! the same units as p_t [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
   if (EOS_quadrature(EOS)) then
     call int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
@@ -2039,16 +2044,16 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, 
   type(RealArray_t),    intent(inout) :: inty_dza_a  !< The integral in y of the difference between
                             !! the geopotential anomaly at the top and bottom of the layer divided
                             !! by the y grid spacing [L2 T-2 ~> m2 s-2]
-  integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
+  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  real,       optional, intent(in)  :: dP_neglect !< A minuscule pressure change with
+  real,                 intent(in)  :: dP_neglect !< A minuscule pressure change with
                                            !! the same units as p_t [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                            !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
 !   This subroutine calculates analytical and nearly-analytical integrals in
 ! pressure across layers of geopotential anomalies, which are required for
@@ -2127,31 +2132,17 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, 
     endif
 
     Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
+    halo = MAX(halo_size,0)
     ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
     if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
     if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
 
-    do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-      massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
-      if (do_massWeight .and. .not.bathyP_a%associated()) call MOM_error(FATAL, &
-          "int_spec_vol_dp_generic_pcm: bathyP must be present if near-bottom mass weighting is in use.")
-      if (top_massWeight .and. .not.P_surf_a%associated()) call MOM_error(FATAL, &
-          "int_spec_vol_dp_generic_pcm: P_surf must be present if near-surface mass weighting is in use.")
-      if ((do_massWeight .or. top_massWeight) .and. .not.present(dP_neglect)) call MOM_error(FATAL, &
-          "int_spec_vol_dp_generic_pcm: dP_neglect must be present if mass weighting is in use.")
-    endif
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
+    massWeight_bug = BTEST(MassWghtInterp, 3)   ! True if the 8 bit is set
     massWeightNVonlyToggle = 1.
-    if (present(MassWghtInterpVanOnly)) then
-      if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-    endif
-    p_nonvanished = 0.
-    if (present(p_nv)) then
-      p_nonvanished = p_nv
-    endif
+    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+    p_nonvanished = p_nv
 
 
     ! Set the loop ranges for equation of state calculations at various points.
@@ -2354,11 +2345,11 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, kstart, kend, T_t_a, T_b_a, S
                             !! the geopotential anomaly at the top and bottom of the layer divided
                             !! by the y grid spacing [L2 T-2 ~> m2 s-2]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                             !! mass weighting to interpolate T/S in integrals
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
 !   This subroutine calculates analytical and nearly-analytical integrals in
 ! pressure across layers of geopotential anomalies, which are required for
@@ -2445,22 +2436,12 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, kstart, kend, T_t_a, T_b_a, S
 
     Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
-    do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
-    if (present(MassWghtInterp)) then
-      do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-      top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-      massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
-      if (top_massWeight .and. .not.P_surf_a%associated()) call MOM_error(FATAL, &
-          "int_spec_vol_dp_generic_plm: P_surf must be present if near-surface mass weighting is in use.")
-    endif
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
+    massWeight_bug = BTEST(MassWghtInterp, 3)   ! True if the 8 bit is set
     massWeightNVonlyToggle = 1.
-    if (present(MassWghtInterpVanOnly)) then
-      if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-    endif
-    p_nonvanished = 0.
-    if (present(p_nv)) then
-      p_nonvanished = p_nv
-    endif
+    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+    p_nonvanished = p_nv
 
     do n = 1, 5 ! Note that these are reversed from int_density_dz.
       wt_t(n) = 0.25 * real(n-1)
@@ -2656,9 +2637,9 @@ subroutine diagnose_mass_weight_Z(bxH0, bxQ0, kstart, kend, e_a, bathyT_a, SSH_a
                                            !! mass weighting to interpolate T/S in integrals
   type(RealArray_t),    intent(inout) :: MassWt_u_a  !< The fractional mass weighting at u-points [nondim]
   type(RealArray_t),    intent(inout) :: MassWt_v_a  !< The fractional mass weighting at v-points [nondim]
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+  real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
 
   ! Local variables
   real :: hWght      ! A pressure-thickness below topography [Z ~> m]
@@ -2693,13 +2674,8 @@ subroutine diagnose_mass_weight_Z(bxH0, bxQ0, kstart, kend, e_a, bathyT_a, SSH_a
     do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
     massWeightNVonlyToggle = 1.
-    if (present(MassWghtInterpVanOnly)) then
-      if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-    endif
-    h_nonvanished = 0.
-    if (present(h_nv)) then
-      h_nonvanished = h_nv
-    endif
+    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+    h_nonvanished = h_nv
 
     ! Calculate MassWt_u
     do j=bxH0%idxS(2),bxH0%idxE(2) ; do I=Isq,Ieq
@@ -2771,9 +2747,9 @@ subroutine diagnose_mass_weight_p(bxH0, bxQ0, kstart, kend, p_a, bathyP_a, P_sur
                                            !! mass weighting to interpolate T/S in integrals
   type(RealArray_t),    intent(inout) :: MassWt_u_a  !< The fractional mass weighting at u-points [nondim]
   type(RealArray_t),    intent(inout) :: MassWt_v_a  !< The fractional mass weighting at v-points [nondim]
-  logical,    optional, intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
-  real,       optional, intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
   ! Local variables
   real :: hWght      ! A pressure-thickness below topography [R L2 T-2 ~> Pa]
@@ -2812,13 +2788,8 @@ subroutine diagnose_mass_weight_p(bxH0, bxQ0, kstart, kend, p_a, bathyP_a, P_sur
     top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
     massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
     massWeightNVonlyToggle = 1.
-    if (present(MassWghtInterpVanOnly)) then
-      if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
-    endif
-    p_nonvanished = 0.
-    if (present(p_nv)) then
-      p_nonvanished = p_nv
-    endif
+    if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
+    p_nonvanished = p_nv
 
     ! Calculate MassWt_u
     do j=bxH0%idxS(2),bxH0%idxE(2) ; do I=Isq,Ieq

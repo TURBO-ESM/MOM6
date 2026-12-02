@@ -113,7 +113,7 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
   type(SAL_CS),        pointer, intent(in) :: CS !< The control structure returned by a previous call to SAL_init.
   type(MOM_domain_type), pointer, intent(in) :: Domain !< The ocean model domain, used for the halo update
                                                        !! in the spherical harmonics branch
-  real, optional, intent(in)  :: tmp_scale !< A rescaling factor to temporarily convert eta
+  real,           intent(in)  :: tmp_scale !< A rescaling factor to temporarily convert eta
               !! to MKS units in reproducing sumes [m Z-1 ~> 1]
 
   ! Local variables
@@ -169,7 +169,7 @@ subroutine calc_SAL_sht(bxH0, bpa_a, eta_sal_a, CS, Domain, tmp_scale)
               !! self-attraction and loading [Z ~> m].
   type(SAL_CS),          intent(inout) :: CS !< The control structure returned by a previous call to SAL_init.
   type(MOM_domain_type), pointer, intent(in) :: Domain !< The ocean model domain, used for the halo update
-  real, optional, intent(in)  :: tmp_scale !< A rescaling factor to temporarily convert eta
+  real,           intent(in)  :: tmp_scale !< A rescaling factor to temporarily convert eta
               !! to MKS units in reproducing sumes [m Z-1 ~> 1]
 
   ! Local variables
