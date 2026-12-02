@@ -7,7 +7,7 @@
 module MOM_PressureForce_FV
 
 use iso_c_binding, only : c_bool, c_int, c_double
-use array_mod, only : RealArray_t
+use array_mod, only : RealArray_t, RealArray_C
 use box_mod, only : Box_t
 use MOM_debugging, only : hchksum, uvchksum
 use MOM_diag_mediator, only : post_data, register_diag_field
@@ -44,6 +44,7 @@ public PressureForce_FV_init
 public PressureForce_FV_Bouss, PressureForce_FV_nonBouss
 public PressureForce_FV_pre, PressureForce_FV_post
 public PF_FV_opts_CS_C, PF_FV_opts_CS_to_c, record_PF_FV_opts_CS
+public PF_FV_AD_type
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
@@ -173,6 +174,26 @@ type, bind(C) :: PF_FV_opts_CS_C
   logical(c_bool) :: do_rho_stanley_pgf_diag     !< If true, the rho_stanley_pgf diagnostic is requested.
 end type PF_FV_opts_CS_C
 
+!> Copies of the acceleration diagnostics that the finite volume pressure force calculations
+!! fill, each allocated only if its accel_diag_ptrs counterpart is associated.
+type, public :: PF_FV_AD_type
+  type(RealArray_t) :: sal_u_a   !< Zonal acceleration due to self-attraction and loading [L T-2 ~> m s-2]
+  type(RealArray_t) :: sal_v_a   !< Meridional acceleration due to self-attraction and loading [L T-2 ~> m s-2]
+  type(RealArray_t) :: tides_u_a !< Zonal acceleration due to astronomical tidal forcing [L T-2 ~> m s-2]
+  type(RealArray_t) :: tides_v_a !< Meridional acceleration due to astronomical tidal forcing [L T-2 ~> m s-2]
+contains
+  procedure :: build_from => PF_FV_AD_build_from !< Copy in the associated diagnostics
+  procedure :: copy_back => PF_FV_AD_copy_back   !< Copy out and free the diagnostics
+end type PF_FV_AD_type
+
+!> bind(C) mirror of PF_FV_AD_type, field-for-field, same order.
+type, bind(C) :: PF_FV_AD_C
+  type(RealArray_C) :: sal_u   !< Zonal acceleration due to self-attraction and loading [L T-2 ~> m s-2]
+  type(RealArray_C) :: sal_v   !< Meridional acceleration due to self-attraction and loading [L T-2 ~> m s-2]
+  type(RealArray_C) :: tides_u !< Zonal acceleration due to astronomical tidal forcing [L T-2 ~> m s-2]
+  type(RealArray_C) :: tides_v !< Meridional acceleration due to astronomical tidal forcing [L T-2 ~> m s-2]
+end type PF_FV_AD_C
+
 !> Finite volume pressure gradient control structure
 type, public :: PressureForce_FV_CS ; private
   logical :: initialized = .false. !< True if this control structure has been initialized.
@@ -276,6 +297,83 @@ subroutine record_PF_FV_opts_CS(rec, prefix, opts)
   call rec%add(prefix//"_do_rho_stanley_pgf_diag", opts%do_rho_stanley_pgf_diag)
 end subroutine record_PF_FV_opts_CS
 
+!> Copies each associated acceleration diagnostic in AD into this container set.
+subroutine PF_FV_AD_build_from(this, AD)
+  class(PF_FV_AD_type),   intent(inout) :: this !< Copies of the acceleration diagnostics
+  type(accel_diag_ptrs),  intent(in)    :: AD   !< Storage for acceleration diagnostics
+
+  if (associated(AD%sal_u)) &
+    call this%sal_u_a%alloc(lb=LBOUND(AD%sal_u), ub=UBOUND(AD%sal_u), source=AD%sal_u)
+  if (associated(AD%sal_v)) &
+    call this%sal_v_a%alloc(lb=LBOUND(AD%sal_v), ub=UBOUND(AD%sal_v), source=AD%sal_v)
+  if (associated(AD%tides_u)) &
+    call this%tides_u_a%alloc(lb=LBOUND(AD%tides_u), ub=UBOUND(AD%tides_u), source=AD%tides_u)
+  if (associated(AD%tides_v)) &
+    call this%tides_v_a%alloc(lb=LBOUND(AD%tides_v), ub=UBOUND(AD%tides_v), source=AD%tides_v)
+end subroutine PF_FV_AD_build_from
+
+!> Copies each allocated acceleration diagnostic back into AD and frees it.
+subroutine PF_FV_AD_copy_back(this, AD)
+  class(PF_FV_AD_type),   intent(inout) :: this !< Copies of the acceleration diagnostics
+  type(accel_diag_ptrs),  intent(inout) :: AD   !< Storage for acceleration diagnostics
+
+  if (this%sal_u_a%associated()) then
+    call this%sal_u_a%copy2F(AD%sal_u) ; call this%sal_u_a%free()
+  endif
+  if (this%sal_v_a%associated()) then
+    call this%sal_v_a%copy2F(AD%sal_v) ; call this%sal_v_a%free()
+  endif
+  if (this%tides_u_a%associated()) then
+    call this%tides_u_a%copy2F(AD%tides_u) ; call this%tides_u_a%free()
+  endif
+  if (this%tides_v_a%associated()) then
+    call this%tides_v_a%copy2F(AD%tides_v) ; call this%tides_v_a%free()
+  endif
+end subroutine PF_FV_AD_copy_back
+
+!> Converts a PF_FV_AD_type to its bind(C) mirror.
+#ifdef _TIM
+function PF_FV_AD_to_c(AD_a) result(cdesc)
+  type(PF_FV_AD_type), intent(in) :: AD_a !< Copies of the acceleration diagnostics
+  type(PF_FV_AD_C) :: cdesc               !< bind(C) mirror of AD_a
+  cdesc%sal_u = AD_a%sal_u_a%to_c()
+  cdesc%sal_v = AD_a%sal_v_a%to_c()
+  cdesc%tides_u = AD_a%tides_u_a%to_c()
+  cdesc%tides_v = AD_a%tides_v_a%to_c()
+end function PF_FV_AD_to_c
+#endif
+
+!> Records which acceleration diagnostics in a PF_FV_AD_type are allocated (with an empty
+!! suffix), or the values of the allocated ones (with a non-empty suffix), in a capture file.
+subroutine record_PF_FV_AD(rec, prefix, AD_a, suffix)
+  type(io_recorder),     intent(inout) :: rec    !< The capture file being written
+  character(len=*),      intent(in)    :: prefix !< The start of each record name
+  type(PF_FV_AD_type),   intent(in)    :: AD_a   !< Copies of the acceleration diagnostics
+  character(len=*),      intent(in)    :: suffix !< The end of each value record name, or empty
+                                                 !! to record which diagnostics are allocated
+
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_sal_u_allocated", AD_a%sal_u_a%associated())
+  elseif (AD_a%sal_u_a%associated()) then
+    call rec%add(prefix//"_sal_u"//suffix, AD_a%sal_u_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_sal_v_allocated", AD_a%sal_v_a%associated())
+  elseif (AD_a%sal_v_a%associated()) then
+    call rec%add(prefix//"_sal_v"//suffix, AD_a%sal_v_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_tides_u_allocated", AD_a%tides_u_a%associated())
+  elseif (AD_a%tides_u_a%associated()) then
+    call rec%add(prefix//"_tides_u"//suffix, AD_a%tides_u_a)
+  endif
+  if (len(suffix) == 0) then
+    call rec%add(prefix//"_tides_v_allocated", AD_a%tides_v_a%associated())
+  elseif (AD_a%tides_v_a%associated()) then
+    call rec%add(prefix//"_tides_v"//suffix, AD_a%tides_v_a)
+  endif
+end subroutine record_PF_FV_AD
+
 !> \brief Non-Boussinesq analytically-integrated finite volume form of pressure gradient
 !!
 !! Determines the acceleration due to hydrostatic pressure forces, using
@@ -287,7 +385,7 @@ end subroutine record_PF_FV_opts_CS
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
 subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, Domain, Z_ref, symmetric, turns, &
                                      L_T_to_m_s, RL2_T2_to_Pa, Z_to_m, vgrid, CS, sal_opts, SAL_CSp, tide_opts, now, &
-                                     ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
+                                     have_ALE, AD_a, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
                                      e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
@@ -318,8 +416,8 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   type(tidal_opts_CS),                        intent(in)  :: tide_opts !< Tidal options and fields
   real,                                       intent(in)  :: now !< The relative time compared with the tidal
                                                                  !! reference [T ~> s]
-  type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
-  type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
+  logical,                                    intent(in)  :: have_ALE !< True if an ALE control structure is in use
+  type(PF_FV_AD_type),                        intent(inout) :: AD_a !< Copies of the acceleration diagnostics
   type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean
                                                            !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
   type(RealArray_t),                          intent(inout) :: &
@@ -473,6 +571,10 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
   real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
   real, dimension(:,:,:), contiguous, pointer :: S_b ! S_b_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: sal_u ! AD_a%sal_u_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: sal_v ! AD_a%sal_v_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: tides_u ! AD_a%tides_u_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: tides_v ! AD_a%tides_v_a viewed as an array [L T-2 ~> m s-2]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
@@ -552,6 +654,11 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (eta_a%associated()) call eta_a%view(eta)
+  nullify(sal_u, sal_v, tides_u, tides_v)
+  if (AD_a%sal_u_a%associated()) call AD_a%sal_u_a%view(sal_u)
+  if (AD_a%sal_v_a%associated()) call AD_a%sal_v_a%view(sal_v)
+  if (AD_a%tides_u_a%associated()) call AD_a%tides_u_a%view(tides_u)
+  if (AD_a%tides_v_a%associated()) call AD_a%tides_v_a%view(tides_v)
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S, T_use, S_use, T_tmp, S_tmp)
@@ -559,7 +666,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
   tv_use => tv_tmp_a
   use_ALE = .false.
-  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+  if (have_ALE) use_ALE = CS%reconstruct .and. use_EOS
 
   H_to_RL2_T2 = vgrid%g_Earth*vgrid%H_to_RZ
   dp_neglect = vgrid%g_Earth*vgrid%H_to_RZ * vgrid%H_subroundoff
@@ -1172,24 +1279,24 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   if (CS%do_e_sal_diag) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
-  if (CS%calculate_SAL .and. (associated(ADp%sal_u) .or. associated(ADp%sal_v))) then
+  if (CS%calculate_SAL .and. (AD_a%sal_u_a%associated() .or. AD_a%sal_v_a%associated())) then
     if (CS%tides) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e_sal(i,j) = e_sal(i,j) + e_tidal_sal(i,j)
     enddo ; enddo ; endif
-    if (associated(ADp%sal_u)) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
-      ADp%sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * vgrid%g_Earth * IdxCu(I,j)
+    if (AD_a%sal_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+      sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * vgrid%g_Earth * IdxCu(I,j)
     enddo ; enddo ; enddo ; endif
-    if (associated(ADp%sal_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
-      ADp%sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * vgrid%g_Earth * IdyCv(i,J)
+    if (AD_a%sal_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+      sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * vgrid%g_Earth * IdyCv(i,J)
     enddo ; enddo ; enddo ; endif
   endif
 
-  if (CS%tides .and. (associated(ADp%tides_u) .or. associated(ADp%tides_v))) then
-    if (associated(ADp%tides_u)) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
-      ADp%tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdxCu(I,j)
+  if (CS%tides .and. (AD_a%tides_u_a%associated() .or. AD_a%tides_v_a%associated())) then
+    if (AD_a%tides_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+      tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdxCu(I,j)
     enddo ; enddo ; enddo ; endif
-    if (associated(ADp%tides_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
-      ADp%tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdyCv(i,J)
+    if (AD_a%tides_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+      tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdyCv(i,J)
     enddo ; enddo ; enddo ; endif
   endif
 
@@ -1207,7 +1314,7 @@ end subroutine PressureForce_FV_nonBouss
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
 subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z_ref, symmetric, turns, RL2_T2_to_Pa, &
-                                  R_to_kg_m3, Z_to_m, Gcore, vgrid, CS, sal_opts, SAL_CSp, ALE_CSp, ADp, p_atm_a, &
+                                  R_to_kg_m3, Z_to_m, Gcore, vgrid, CS, sal_opts, SAL_CSp, have_ALE, AD_a, p_atm_a, &
                                   e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
                                   MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                   pbce_a, eta_a)
@@ -1237,8 +1344,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   type(PF_FV_opts_CS),                        intent(in)  :: CS  !< Finite volume PGF options
   type(SAL_scalar_CS),                        intent(in)  :: sal_opts !< SAL options and reference bottom pressure
   type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
-  type(ALE_CS),                               pointer     :: ALE_CSp !< ALE control structure
-  type(accel_diag_ptrs),                      pointer     :: ADp !< Acceleration diagnostic pointers
+  logical,                                    intent(in)  :: have_ALE !< True if an ALE control structure is in use
+  type(PF_FV_AD_type),                        intent(inout) :: AD_a !< Copies of the acceleration diagnostics
   type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean
                                                          !! or atmosphere-ocean interface [R L2 T-2 ~> Pa].
   type(RealArray_t),                          intent(inout) :: &
@@ -1428,6 +1535,10 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
   real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
   real, dimension(:,:,:), contiguous, pointer :: S_b ! S_b_a viewed as an array [S ~> ppt]
+  real, dimension(:,:,:), contiguous, pointer :: sal_u ! AD_a%sal_u_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: sal_v ! AD_a%sal_v_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: tides_u ! AD_a%tides_u_a viewed as an array [L T-2 ~> m s-2]
+  real, dimension(:,:,:), contiguous, pointer :: tides_v ! AD_a%tides_v_a viewed as an array [L T-2 ~> m s-2]
   logical :: use_p_atm       ! If true, use the atmospheric pressure.
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
@@ -1504,6 +1615,11 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (eta_a%associated()) call eta_a%view(eta)
+  nullify(sal_u, sal_v, tides_u, tides_v)
+  if (AD_a%sal_u_a%associated()) call AD_a%sal_u_a%view(sal_u)
+  if (AD_a%sal_v_a%associated()) call AD_a%sal_v_a%view(sal_v)
+  if (AD_a%tides_u_a%associated()) call AD_a%tides_u_a%view(tides_u)
+  if (AD_a%tides_v_a%associated()) call AD_a%tides_v_a%view(tides_v)
   use_p_atm = associated(p_atm)
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S, T_use, S_use, T_tmp, S_tmp, varT)
@@ -1512,7 +1628,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   if (tv_a%varT_a%associated()) call tv_a%varT_a%view(varT)
   tv_use => tv_tmp_a
   use_ALE = .false.
-  if (associated(ALE_CSp)) use_ALE = CS%reconstruct .and. use_EOS
+  if (have_ALE) use_ALE = CS%reconstruct .and. use_EOS
 
   h_neglect = vgrid%H_subroundoff
   dz_neglect = vgrid%dZ_subroundoff
@@ -2403,48 +2519,48 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   if (CS%do_e_sal_diag) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
-  if (CS%calculate_SAL .and. ((associated(ADp%sal_u) .or. associated(ADp%sal_v)))) then
+  if (CS%calculate_SAL .and. ((AD_a%sal_u_a%associated() .or. AD_a%sal_v_a%associated()))) then
     if (CS%tides) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       e_sal(i,j) = e_sal(i,j) + e_tidal_sal(i,j)
     enddo ; enddo ; endif
     if (CS%bq_sal_tides) then
       ! sal_u = ( e(i+1) - e(i) ) * g / dx
-      if (associated(ADp%sal_u)) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
-        ADp%sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * vgrid%g_Earth * IdxCu(I,j)
+      if (AD_a%sal_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+        sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * vgrid%g_Earth * IdxCu(I,j)
       enddo ; enddo ; enddo ; endif
-      if (associated(ADp%sal_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
-        ADp%sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * vgrid%g_Earth * IdyCv(i,J)
+      if (AD_a%sal_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+        sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * vgrid%g_Earth * IdyCv(i,J)
       enddo ; enddo ; enddo ; endif
     else
       ! sal_u = ( e(i+1) - e(i) ) * g / dx * (rho(k) / rho0)
-      if (associated(ADp%sal_u)) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
-        ADp%sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * IdxCu(I,j) * I_Rho0 * &
+      if (AD_a%sal_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+        sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * IdxCu(I,j) * I_Rho0 * &
           (2.0 * intx_dpa(I,j,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i+1,j,k)) + h_neglect) + GxRho_ref)
       enddo ; enddo ; enddo ; endif
-      if (associated(ADp%sal_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
-        ADp%sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * IdyCv(i,J) * I_Rho0 * &
+      if (AD_a%sal_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+        sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * IdyCv(i,J) * I_Rho0 * &
           (2.0 * inty_dpa(i,J,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i,j+1,k)) + h_neglect) + GxRho_ref)
       enddo ; enddo ; enddo ; endif
     endif
   endif
 
-  if (CS%tides .and. ((associated(ADp%tides_u) .or. associated(ADp%tides_v)))) then
+  if (CS%tides .and. ((AD_a%tides_u_a%associated() .or. AD_a%tides_v_a%associated()))) then
     if (CS%bq_sal_tides) then
       ! tides_u = ( e(i+1) - e(i) ) * g / dx
-      if (associated(ADp%tides_u)) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
-        ADp%tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdxCu(I,j)
+      if (AD_a%tides_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+        tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdxCu(I,j)
       enddo ; enddo ; enddo ; endif
-      if (associated(ADp%tides_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
-        ADp%tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdyCv(i,J)
+      if (AD_a%tides_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+        tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdyCv(i,J)
       enddo ; enddo ; enddo ; endif
     else
       ! tides_u = ( e(i+1) - e(i) ) * g / dx * (rho(k) / rho0)
-      if (associated(ADp%tides_u)) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
-        ADp%tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * IdxCu(I,j) * I_Rho0 * &
+      if (AD_a%tides_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+        tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * IdxCu(I,j) * I_Rho0 * &
           (2.0 * intx_dpa(I,j,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i+1,j,k)) + h_neglect) + GxRho_ref)
       enddo ; enddo ; enddo ; endif
-      if (associated(ADp%tides_v)) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
-        ADp%tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * IdyCv(i,J) * I_Rho0 * &
+      if (AD_a%tides_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+        tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * IdyCv(i,J) * I_Rho0 * &
           (2.0 * inty_dpa(i,J,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i,j+1,k)) + h_neglect) + GxRho_ref)
       enddo ; enddo ; enddo ; endif
     endif

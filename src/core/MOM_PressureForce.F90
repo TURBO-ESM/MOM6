@@ -13,7 +13,7 @@ use MOM_grid, only : ocean_grid_type
 use MOM_grid_containers, only : grid_core_type, grid_core
 use MOM_PressureForce_FV, only : PressureForce_FV_Bouss, PressureForce_FV_nonBouss
 use MOM_PressureForce_FV, only : PressureForce_FV_init
-use MOM_PressureForce_FV, only : PressureForce_FV_CS
+use MOM_PressureForce_FV, only : PressureForce_FV_CS, PF_FV_AD_type
 use MOM_PressureForce_FV, only : PressureForce_FV_pre, PressureForce_FV_post
 use MOM_PressureForce_Mont, only : PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss
 use MOM_PressureForce_Mont, only : PressureForce_Mont_init
@@ -95,6 +95,7 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
     T_t, T_b    ! Top and bottom edge values for linear reconstructions
                 ! of temperature within each layer [C ~> degC].
   type(PressureForce_tv_type) :: tv_a ! Copies of the thermodynamic variables used by this call tree
+  type(PF_FV_AD_type) :: AD_a ! Copies of the acceleration diagnostics in ADp
   type(RealArray_t) :: p_atm_a ! A copy of p_atm, if it is associated [R L2 T-2 ~> Pa]
   type(RealArray_t) :: pbce_a  ! A copy of pbce, if it is present [L2 T-2 H-1 ~> m s-2 or m4 s-2 kg-1]
   type(RealArray_t) :: eta_a   ! A copy of eta, if it is present [H ~> m or kg m-2]
@@ -115,6 +116,7 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   endif
 
   call tv_a%build_from(tv)
+  if (associated(ADp)) call AD_a%build_from(ADp)
   if (associated(p_atm)) call p_atm_a%alloc(lb=LBOUND(p_atm), ub=UBOUND(p_atm), source=p_atm)
   if (present(pbce)) call pbce_a%alloc(lb=LBOUND(pbce), ub=UBOUND(pbce), source=pbce)
   if (present(eta)) call eta_a%alloc(lb=LBOUND(eta), ub=UBOUND(eta), source=eta)
@@ -135,11 +137,12 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   call T_b_a%alloc(lb=LBOUND(T_b), ub=UBOUND(T_b), source=T_b)
   call S_t_a%alloc(lb=LBOUND(S_t), ub=UBOUND(S_t), source=S_t)
   call S_b_a%alloc(lb=LBOUND(S_b), ub=UBOUND(S_b), source=S_b)
-  call PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, ADp, p_atm_a, e_sal_a, &
+  call PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, AD_a, p_atm_a, e_sal_a, &
                         e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, &
                         p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   call bxH0%free() ; call bxQ0%free()
   call tv_a%free()
+  if (associated(ADp)) call AD_a%copy_back(ADp)
   if (present(pbce)) call pbce_a%copy2F(pbce)
   if (present(eta)) call eta_a%copy2F(eta)
   call p_atm_a%free() ; call pbce_a%free() ; call eta_a%free()
@@ -175,7 +178,7 @@ end subroutine PressureForce
 
 !> The implementation of PressureForce (the root of its call tree): calls the finite volume or
 !! Montgomery potential form of the pressure force, in its Boussinesq or non-Boussinesq version.
-subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, ADp, p_atm_a, &
+subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, AD_a, p_atm_a, &
                             e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
                             MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                             pbce_a, eta_a)
@@ -191,7 +194,7 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
   type(RealArray_t),       intent(inout) :: PFv_a  !< Meridional pressure force acceleration [L T-2 ~> m s-2]
   type(PressureForce_CS),  intent(inout) :: CS !< Pressure force control structure
   type(ALE_CS),            pointer     :: ALE_CSp !< ALE control structure
-  type(accel_diag_ptrs),   pointer     :: ADp !< Acceleration diagnostic pointers
+  type(PF_FV_AD_type),     intent(inout) :: AD_a !< Copies of the acceleration diagnostics
   type(RealArray_t),       intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
                                                !! atmosphere-ocean interface [R L2 T-2 ~> Pa].
   type(RealArray_t),       intent(inout) :: e_sal_a !< The bottom geopotential anomaly due to
@@ -245,7 +248,7 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
                                   G%HI%turns, US%RL2_T2_to_Pa, US%R_to_kg_m3, US%Z_to_m, Gcore, &
                                   CS%PressureForce_FV%PF_vgrid_consts_CS, &
                                   CS%PressureForce_FV%PF_FV_opts_CS, &
-                                  sal_opts, CS%PressureForce_FV%SAL_CSp, ALE_CSp, ADp, p_atm_a, e_sal_a, &
+                                  sal_opts, CS%PressureForce_FV%SAL_CSp, associated(ALE_CSp), AD_a, p_atm_a, e_sal_a, &
                                   e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
                                   MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                   pbce_a, eta_a)
@@ -260,7 +263,7 @@ subroutine PressureForce_TR(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, 
                                      CS%PressureForce_FV%PF_vgrid_consts_CS, &
                                      CS%PressureForce_FV%PF_FV_opts_CS, &
                                      sal_opts, CS%PressureForce_FV%SAL_CSp, tide_opts, now, &
-                                     ALE_CSp, ADp, p_atm_a, e_tidal_eq_a, &
+                                     associated(ALE_CSp), AD_a, p_atm_a, e_tidal_eq_a, &
                                      e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, &
                                      T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
     endif
