@@ -286,12 +286,13 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   real, dimension(:,:), contiguous, pointer :: IdxCu ! Gcore%IdxCu viewed as an array [L-1 ~> m-1]
   real, dimension(:,:), contiguous, pointer :: IdyCv ! Gcore%IdyCv viewed as an array [L-1 ~> m-1]
   real, dimension(:), contiguous, pointer :: Rlay ! vgrid%Rlay_a viewed as an array [R ~> kg m-3]
-  type(RealArray_t) :: SSH_a ! Copies of the arrays passed to calc_SAL
+  type(RealArray_t) :: SSH_a ! The container holding SSH
   real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)) :: &
-    M, &          ! The Montgomery potential, M = (p/rho + gz)  [L2 T-2 ~> m2 s-2].
+    M             ! The Montgomery potential, M = (p/rho + gz)  [L2 T-2 ~> m2 s-2].
+  real, dimension(:,:,:), contiguous, pointer :: &
     alpha_star, & ! Compression adjusted specific volume [R-1 ~> m3 kg-1].
     dz_geo        !   The change in geopotential across a layer [L2 T-2 ~> m2 s-2].
-  real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)+1) :: &
+  real, dimension(:,:,:), contiguous, pointer :: &
     p ! Interface pressure [R L2 T-2 ~> Pa].
                 ! p may be adjusted (with a nonlinear equation of state) so that
                 ! its derivative compensates for the adiabatic compressibility
@@ -309,9 +310,10 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
     dM, &         !   A barotropic correction to the Montgomery potentials to enable the use
                   ! of a reduced gravity form of the equations [L2 T-2 ~> m2 s-2].
     dp_star, &    ! Layer thickness after compensation for compressibility [R L2 T-2 ~> Pa].
-    SSH, &        ! The sea surface height anomaly, in depth units [Z ~> m].
     geopot_bot    !   Bottom geopotential relative to a temporally fixed reference value,
                   ! including any tidal contributions [L2 T-2 ~> m2 s-2].
+  real, dimension(:,:), contiguous, pointer :: &
+    SSH           ! The sea surface height anomaly, in depth units [Z ~> m].
   real :: p_ref(h_a%lb(1):h_a%ub(1))     !   The pressure used to calculate the coordinate
                              ! density [R L2 T-2 ~> Pa] (usually 2e7 Pa = 2000 dbar).
   real :: rho_in_situ(h_a%lb(1):h_a%ub(1)) !In-situ density of a layer [R ~> kg m-3].
@@ -320,9 +322,8 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   real :: dp_neglect         ! A thickness that is so small it is usually lost
                              ! in roundoff and can be neglected [R L2 T-2 ~> Pa].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: p_a, alpha_star_a ! Copies of p and alpha_star passed to Set_pbce_nonBouss; p_a is
-                                         ! also passed to int_specific_vol_dp_TR
-  type(RealArray_t) :: dz_geo_a ! A copy of dz_geo passed to int_specific_vol_dp_TR
+  type(RealArray_t) :: p_a, alpha_star_a ! The containers holding p and alpha_star
+  type(RealArray_t) :: dz_geo_a ! The container holding dz_geo
   type(RealArray_t) :: intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a ! Left unallocated: the
                        ! int_specific_vol_dp_TR arrays that are not used here
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> kg m-2]
@@ -384,6 +385,10 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
   if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
   tv_use => tv_tmp_a
+  call p_a%allocView(p, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)+1])
+  call alpha_star_a%allocView(alpha_star, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
+  call dz_geo_a%allocView(dz_geo, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
+  call SSH_a%allocView(SSH, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
 
   I_gEarth = 1.0 / vgrid%g_Earth
   dp_neglect = vgrid%g_Earth * vgrid%H_to_RZ * vgrid%H_subroundoff
@@ -431,12 +436,8 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       SSH(i,j) = min(-bathyT(i,j) - meanSL(i,j), 0.0)
     enddo ; enddo
     if (use_EOS) then
-      call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
-      call dz_geo_a%alloc(lb=LBOUND(dz_geo), ub=UBOUND(dz_geo), source=dz_geo)
       call int_specific_vol_dp_TR(bxH0, bxQ0, 1, nz, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
                                   intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, P_surf_a=P_surf_a)
-      call dz_geo_a%copy2F(dz_geo)
-      call p_a%free() ; call dz_geo_a%free()
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do k=1,nz ; do i=Isq,Ieq+1
         SSH(i,j) = SSH(i,j) + I_gEarth * dz_geo(i,j,k)
@@ -448,9 +449,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       enddo ; enddo ; enddo
     endif
 
-    call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
     call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-    call SSH_a%free()
     !$OMP parallel do default(shared)
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
       geopot_bot(i,j) = geopot_bot(i,j) - vgrid%g_Earth*e_sal(i,j)
@@ -558,10 +557,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   ! Note that ddM/dPb = alpha_star(i,j,1)
   if (pbce_a%associated()) then
-    call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
-    call alpha_star_a%alloc(lb=LBOUND(alpha_star), ub=UBOUND(alpha_star), source=alpha_star)
     call Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
-    call p_a%free() ; call alpha_star_a%free()
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -601,6 +597,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   endif ! use_EOS
 
   call tv_tmp_a%free()
+  call p_a%free() ; call alpha_star_a%free() ; call dz_geo_a%free() ; call SSH_a%free()
 end subroutine PressureForce_Mont_nonBouss
 
 !> \brief Boussinesq Montgomery-potential form of pressure gradient
@@ -652,10 +649,11 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   real, dimension(:), contiguous, pointer :: Rlay ! vgrid%Rlay_a viewed as an array [R ~> kg m-3]
   real, dimension(:), contiguous, pointer :: g_prime ! vgrid%g_prime_a viewed as an array [L2 Z-1 T-2 ~> m s-2]
   real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)) :: &
-    M, &        ! The Montgomery potential, M = (p/rho + gz) [L2 T-2 ~> m2 s-2].
+    M           ! The Montgomery potential, M = (p/rho + gz) [L2 T-2 ~> m2 s-2].
+  real, dimension(:,:,:), contiguous, pointer :: &
     rho_star    ! In-situ density divided by the derivative with depth of the
                 ! corrected e times (G_Earth/Rho0) [L2 Z-1 T-2 ~> m s-2].
-  real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)+1) :: e ! Interface height [Z ~> m].
+  real, dimension(:,:,:), contiguous, pointer :: e ! Interface height [Z ~> m].
                 ! e may be adjusted (with a nonlinear equation of state) so that
                 ! its derivative compensates for the adiabatic compressibility
                 ! in seawater, but e will still be close to the interface depth.
@@ -678,7 +676,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   real :: dz_neglect         ! A vertical distance that is so small it is usually lost
                              ! in roundoff and can be neglected [Z ~> m].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: e_a, rho_star_a ! Copies of e and rho_star passed to Set_pbce_Bouss
+  type(RealArray_t) :: e_a, rho_star_a ! The containers holding e and rho_star
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), pointer :: PFu_bc_diag ! PFu_bc_diag_a viewed as an array [L T-2 ~> m s-2]
   real, dimension(:,:,:), pointer :: PFv_bc_diag ! PFv_bc_diag_a viewed as an array [L T-2 ~> m s-2]
@@ -733,6 +731,8 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   if (tv_a%T_a%associated()) call tv_a%T_a%view(T)
   if (tv_a%S_a%associated()) call tv_a%S_a%view(S)
   tv_use => tv_tmp_a
+  call e_a%allocView(e, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)+1])
+  call rho_star_a%allocView(rho_star, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
 
   dz_neglect = vgrid%dZ_subroundoff
   I_Rho0 = 1.0/CS%Rho0
@@ -837,10 +837,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   endif ! use_EOS
 
   if (pbce_a%associated()) then
-    call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
-    call rho_star_a%alloc(lb=LBOUND(rho_star), ub=UBOUND(rho_star), source=rho_star)
     call Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_use, Gcore, vgrid, CS%Rho0, CS%GFS_scale, pbce_a, rho_star_a, 1)
-    call e_a%free() ; call rho_star_a%free()
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -901,6 +898,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   endif
 
   call tv_tmp_a%free()
+  call e_a%free() ; call rho_star_a%free()
 end subroutine PressureForce_Mont_Bouss
 
 !> The Fortran-only work the Montgomery forms need done before them: checks that the module is
@@ -926,8 +924,9 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tid
     e_tide_sal  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
                 !! specific to tides, in depth units [Z ~> m].
   ! Local variables
-  type(RealArray_t) :: SSH_a, e_sal_a ! Copies of the arrays passed to calc_SAL
-  real :: SSH(SZI_(G),SZJ_(G)) ! The sea surface height anomaly, in depth units [Z ~> m].
+  type(RealArray_t) :: SSH_a ! The container holding SSH
+  type(RealArray_t) :: e_sal_a ! A copy of e_sal passed to calc_SAL
+  real, dimension(:,:), contiguous, pointer :: SSH ! The sea surface height anomaly, in depth units [Z ~> m].
   logical :: use_EOS         ! If true, density is calculated from T & S using
                              ! an equation of state.
   integer :: Isq, Ieq, Jsq, Jeq, nz
@@ -935,6 +934,7 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tid
 
   nz = GV%ke
   Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  call SSH_a%allocView(SSH, lb=LBOUND(e_sal), ub=UBOUND(e_sal))
 
   use_EOS = associated(tv%eqn_of_state)
 
@@ -961,12 +961,11 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tid
           SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
         enddo ; enddo
       enddo
-      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
       call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
       call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
                     tmp_scale=US%Z_to_m)
       call e_sal_a%copy2F(e_sal)
-      call SSH_a%free() ; call e_sal_a%free()
+      call e_sal_a%free()
     endif
   else
     if (use_EOS) then
@@ -980,6 +979,8 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tid
   if (CS%PF_Mont_opts_CS%tides) then
     call calc_tidal_forcing(CS%Time, e_tide_eq, e_tide_sal, G, US, CS%tides_CSp)
   endif
+
+  call SSH_a%free()
 
 end subroutine PressureForce_Mont_pre
 

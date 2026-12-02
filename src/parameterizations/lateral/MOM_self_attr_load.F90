@@ -117,9 +117,9 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
               !! to MKS units in reproducing sumes [m Z-1 ~> 1]
 
   ! Local variables
-  real, dimension(eta_a%lb(1):eta_a%ub(1),eta_a%lb(2):eta_a%ub(2)) :: &
+  real, dimension(:,:), contiguous, pointer :: &
     bpa ! SSH or bottom pressure anomaly [Z ~> m] or [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: bpa_a ! A copy of bpa passed to calc_SAL_sht [Z ~> m] or [R L2 T-2 ~> Pa]
+  type(RealArray_t) :: bpa_a ! The container holding bpa [Z ~> m] or [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: eta ! eta_a viewed as an array [Z ~> m] or [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: eta_sal ! eta_sal_a viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: pbot_ref ! sal_opts%pbot_ref viewed as an array [R L2 T-2 ~> Pa]
@@ -129,6 +129,7 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
   call cpu_clock_begin(id_clock_SAL)
 
   call eta_a%view(eta) ; call eta_sal_a%view(eta_sal)
+  call bpa_a%allocView(bpa, lb=[eta_a%lb(1),eta_a%lb(2)], ub=[eta_a%ub(1),eta_a%ub(2)])
   nullify(pbot_ref)
   if (sal_opts%pbot_ref%associated()) call sal_opts%pbot_ref%view(pbot_ref)
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
@@ -147,9 +148,7 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
 
   ! use the spherical harmonics method
   elseif (sal_opts%use_sal_sht) then
-    call bpa_a%alloc(lb=LBOUND(bpa), ub=UBOUND(bpa), source=bpa)
     call calc_SAL_sht(bxH0, bpa_a, eta_sal_a, CS, Domain, tmp_scale=tmp_scale)
-    call bpa_a%free()
 
   else
     do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -157,6 +156,7 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
     enddo ; enddo
   endif
 
+  call bpa_a%free()
   call cpu_clock_end(id_clock_SAL)
 end subroutine calc_SAL
 

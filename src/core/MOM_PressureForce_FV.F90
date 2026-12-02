@@ -364,8 +364,8 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   real, dimension(:,:), contiguous, pointer :: mask2dCv ! Gcore%mask2dCv viewed as an array [nondim]
   type(hor_index_type) :: HI ! Index ranges rebuilt from the boxes and container bounds for the
                              ! checksums and EOS_domain
-  type(RealArray_t) :: SSH_a, pbot_a, e_sal_a ! Copies of the arrays passed to calc_SAL
-  real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)+1) :: &
+  type(RealArray_t) :: SSH_a, pbot_a, e_sal_a ! The containers holding SSH, pbot and e_sal
+  real, dimension(:,:,:), contiguous, pointer :: &
     p ! Interface pressure [R L2 T-2 ~> Pa].
   real, dimension(:,:,:), pointer :: &
     T_tmp, &    ! Temporary array of temperatures where layers that are lighter
@@ -379,13 +379,14 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
                 ! the pressure anomaly at the top of the layer [R L4 T-4 ~> Pa m2 s-2].
   real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2))  :: &
     dp, &       ! The (positive) change in pressure across a layer [R L2 T-2 ~> Pa].
+    dM          ! The barotropic adjustment to the Montgomery potential to
+                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
+  real, dimension(:,:), contiguous, pointer :: &
     SSH, &      ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
     pbot, &     ! Total bottom pressure for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
-    e_sal, &    ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
-    dM          ! The barotropic adjustment to the Montgomery potential to
-                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
+    e_sal       ! The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
   real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)+1) :: &
     za          ! The geopotential anomaly (i.e. g*e + alpha_0*pressure) at the
                 ! interfaces [L2 T-2 ~> m2 s-2].
@@ -453,7 +454,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   real :: alpha_anom         ! The in-situ specific volume, averaged over a
                              ! layer, less alpha_ref [R-1 ~> m3 kg-1].
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: p_a ! A copy of p passed to the density integrals and set_pbce_nonBouss
+  type(RealArray_t) :: p_a ! The container holding p
   type(RealArray_t) :: dza_a, intp_dza_a, intx_dza_a, inty_dza_a ! The containers holding dza, intp_dza,
                                                      ! intx_dza and inty_dza
   type(RealArray_t) :: p_top_a, p_bot_a ! Copies of p(:,:,1) and p(:,:,nz+1) passed to the density
@@ -544,6 +545,10 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   call intp_dza_a%allocView(intp_dza, lb=[h_a%lb(1),h_a%lb(2),1], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
   call intx_dza_a%allocView(intx_dza, lb=[PFu_a%lb(1),h_a%lb(2),1], ub=[PFu_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
   call inty_dza_a%allocView(inty_dza, lb=[h_a%lb(1),PFv_a%lb(2),1], ub=[h_a%ub(1),PFv_a%ub(2),bxH0%idxE(3)])
+  call p_a%allocView(p, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)+1])
+  call SSH_a%allocView(SSH, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
+  call pbot_a%allocView(pbot, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
+  call e_sal_a%allocView(e_sal, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
   nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (eta_a%associated()) call eta_a%view(eta)
@@ -624,7 +629,6 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   endif
 
   if (use_EOS) then
-    call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
     call p_top_a%alloc(lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)], source=p(:,:,1))
     call p_bot_a%alloc(lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)], source=p(:,:,nz+1))
   endif
@@ -669,7 +673,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       enddo ; enddo
     enddo
   endif
-  call p_a%free() ; call p_top_a%free() ; call p_bot_a%free()
+  call p_top_a%free() ; call p_bot_a%free()
 
   !   The bottom geopotential anomaly is calculated first so that the increments
   ! to the geopotential anomalies can be reused.  Alternately, the surface
@@ -696,11 +700,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = p(i,j,nz+1)
       enddo ; enddo
-      call pbot_a%alloc(lb=LBOUND(pbot), ub=UBOUND(pbot), source=pbot)
-      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
       call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-      call e_sal_a%copy2F(e_sal)
-      call pbot_a%free() ; call e_sal_a%free()
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -708,11 +708,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-bathyT(i,j)-meanSL(i,j), 0.0)
       enddo ; enddo
-      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
-      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
       call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-      call e_sal_a%copy2F(e_sal)
-      call SSH_a%free() ; call e_sal_a%free()
     endif
 
     ! This gives new answers after the change of separating SAL from tidal forcing module.
@@ -733,10 +729,8 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       enddo ; enddo
     else  ! This block recreates older answers with tides.
       if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
-      call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
       call calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
                                      now, tide_opts)
-      call e_sal_a%free()
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         za(i,j,1) = za(i,j,1) - vgrid%g_Earth * e_sal_and_tide(i,j)
@@ -1149,9 +1143,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   endif
 
   if (pbce_a%associated()) then
-    call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
     call set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a)
-    call p_a%free()
   endif
 
   if (eta_a%associated()) then
@@ -1202,6 +1194,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   endif
 
   call dza_a%free() ; call intp_dza_a%free() ; call intx_dza_a%free() ; call inty_dza_a%free()
+  call p_a%free() ; call SSH_a%free() ; call pbot_a%free() ; call e_sal_a%free()
   call tv_tmp_a%free()
 end subroutine PressureForce_FV_nonBouss
 
@@ -1301,17 +1294,18 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   real, dimension(:,:), contiguous, pointer :: mask2dCv ! Gcore%mask2dCv viewed as an array [nondim]
   type(hor_index_type) :: HI ! Index ranges rebuilt from the boxes and container bounds for the
                              ! checksums and EOS_domain
-  type(RealArray_t) :: SSH_a, pbot_a ! Copies of the arrays passed to calc_SAL
-  real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2),bxH0%idxS(3):bxH0%idxE(3)+1) :: &
+  type(RealArray_t) :: SSH_a, pbot_a ! The containers holding SSH and pbot
+  real, dimension(:,:,:), contiguous, pointer :: &
     e ! Interface height in depth units [Z ~> m].
   real, dimension(h_a%lb(1):h_a%ub(1),h_a%lb(2):h_a%ub(2))  :: &
+    dM          ! The barotropic adjustment to the Montgomery potential to
+                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
+  real, dimension(:,:), contiguous, pointer :: &
     Z_0p, &       ! The height at which the pressure used in the equation of state is 0 [Z ~> m]
     SSH, &      ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
-    pbot, &     ! Total bottom pressure for self-attraction and loading. Used if
+    pbot        ! Total bottom pressure for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is True [R L2 T-2 ~> Pa].
-    dM          ! The barotropic adjustment to the Montgomery potential to
-                ! account for a reduced gravity model [L2 T-2 ~> m2 s-2].
   real, dimension(h_a%lb(1):h_a%ub(1)) :: &
     Rho_cv_BL   ! The coordinate potential density in the deepest variable
                 ! density near-surface layer [R ~> kg m-3].
@@ -1411,11 +1405,11 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   real, parameter :: C1_6 = 1.0/6.0    ! A rational constant [nondim]
   real, parameter :: C1_90 = 1.0/90.0  ! A rational constant [nondim]
   real, dimension(:,:), pointer :: p_atm ! p_atm_a viewed as an array [R L2 T-2 ~> Pa]
-  type(RealArray_t) :: e_a ! A copy of e passed to the density integrals and set_pbce_Bouss
+  type(RealArray_t) :: e_a ! The container holding e
   type(RealArray_t) :: dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a ! The containers holding dpa, intz_dpa,
                                                      ! intx_dpa and inty_dpa
-  type(RealArray_t) :: e_top_a, bathyT_a, Z_0p_a ! Copies of e(:,:,1), G%bathyT and Z_0p passed to the
-                                                 ! density integrals
+  type(RealArray_t) :: e_top_a ! A copy of e(:,:,1) passed to the density integrals
+  type(RealArray_t) :: Z_0p_a ! The container holding Z_0p
   real, dimension(:,:), pointer :: eta ! eta_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: h ! h_a viewed as an array [H ~> m]
   real, dimension(:,:,:), contiguous, pointer :: PFu ! PFu_a viewed as an array [L T-2 ~> m s-2]
@@ -1503,6 +1497,10 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   call intz_dpa_a%allocView(intz_dpa, lb=[h_a%lb(1),h_a%lb(2),1], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
   call intx_dpa_a%allocView(intx_dpa, lb=[PFu_a%lb(1),h_a%lb(2),1], ub=[PFu_a%ub(1),h_a%ub(2),bxH0%idxE(3)])
   call inty_dpa_a%allocView(inty_dpa, lb=[h_a%lb(1),PFv_a%lb(2),1], ub=[h_a%ub(1),PFv_a%ub(2),bxH0%idxE(3)])
+  call e_a%allocView(e, lb=[h_a%lb(1),h_a%lb(2),bxH0%idxS(3)], ub=[h_a%ub(1),h_a%ub(2),bxH0%idxE(3)+1])
+  call Z_0p_a%allocView(Z_0p, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
+  call SSH_a%allocView(SSH, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
+  call pbot_a%allocView(pbot, lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)])
   nullify(p_atm, eta)
   if (p_atm_a%associated()) call p_atm_a%view(p_atm)
   if (eta_a%associated()) call eta_a%view(eta)
@@ -1682,34 +1680,31 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     ! is used, whereby densities within each layer are constant no matter
     ! where the layers are located.
     !$omp target enter data map(to: tv_a)
-    call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
     call e_top_a%alloc(lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)], source=e(:,:,1))
-    call bathyT_a%alloc(lb=LBOUND(bathyT), ub=UBOUND(bathyT), source=bathyT)
-    call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
     do kstart=1,nz,nkblock
       kend = min(kstart+nkblock-1, nz)
       if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
           call int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
-                                          rho0_int_density, vgrid%g_Earth, dz_neglect, bathyT_a, tv_a%eqn_of_state, &
-                                          CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, &
-                                          MassWghtInterp=CS%MassWghtInterp, &
+                                          rho0_int_density, vgrid%g_Earth, dz_neglect, Gcore%bathyT, &
+                                          tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, &
+                                          inty_dpa_a, MassWghtInterp=CS%MassWghtInterp, &
                                           use_inaccurate_form=CS%use_inaccurate_pgf_rho_anom, Z_0p_a=Z_0p_a, &
                                           MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished, &
                                           niblock=CS%niblock_plm, njblock=CS%njblock_plm)
         elseif ( CS%Recon_Scheme == 2 ) then
           call int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
-                                          rho0_int_density, vgrid%g_Earth, dz_neglect, bathyT_a, tv_a%eqn_of_state, &
-                                          CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, &
-                                          MassWghtInterp=CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
+                                          rho0_int_density, vgrid%g_Earth, dz_neglect, Gcore%bathyT, &
+                                          tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, &
+                                          inty_dpa_a, MassWghtInterp=CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                                           MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
         endif
         ! defensive update - not sure if it works
         !$omp target update to(dpa, intx_dpa, inty_dpa, intz_dpa)
       else
         call int_density_dz_TR(bxH0, bxQ0, kstart, kend, tv_use%T_a, tv_use%S_a, e_a, rho_ref, rho0_int_density, &
-                               vgrid%g_Earth, tv_a%eqn_of_state, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, &
-                               e_top_a, dz_neglect, CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
+                               vgrid%g_Earth, tv_a%eqn_of_state, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, &
+                               Gcore%bathyT, e_top_a, dz_neglect, CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                                MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
       endif
       if (vgrid%Z_to_H /= 1.0) then
@@ -1718,12 +1713,12 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         enddo
       endif
       if (CS%do_MassWt_diag) then
-        call diagnose_mass_weight_Z(bxH0, bxQ0, kstart, kend, e_a, bathyT_a, e_top_a, dz_neglect, CS%MassWghtInterp, &
-                                    MassWt_u_a, MassWt_v_a, MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, &
-                                    h_nv=CS%h_nonvanished)
+        call diagnose_mass_weight_Z(bxH0, bxQ0, kstart, kend, e_a, Gcore%bathyT, e_top_a, dz_neglect, &
+                                    CS%MassWghtInterp, MassWt_u_a, MassWt_v_a, &
+                                    MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=CS%h_nonvanished)
       endif
     enddo
-    call e_a%free() ; call e_top_a%free() ; call bathyT_a%free() ; call Z_0p_a%free()
+    call e_top_a%free()
     !$omp target exit data map(release: tv_a)
   else
     !$omp target data map(alloc: dz_geo)
@@ -1759,9 +1754,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
         pbot(i,j) = pa(i,j,nz+1) - GxRho_ref * (e(i,j,nz+1) - Z_ref)
       enddo ; enddo
-      call pbot_a%alloc(lb=LBOUND(pbot), ub=UBOUND(pbot), source=pbot)
       call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-      call pbot_a%free()
     else
       !$OMP parallel do default(shared)
       do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
@@ -1769,9 +1762,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-bathyT(i,j)-meanSL(i,j), 0.0)
       enddo ; enddo
-      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
       call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-      call SSH_a%free()
     endif
     if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
       !$OMP parallel do default(shared)
@@ -2324,10 +2315,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   endif
 
   if (pbce_a%associated()) then
-    call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
     call set_pbce_Bouss(bxH0, bxQ0, e_a, tv_use, Gcore, vgrid, rho0_set_pbce, CS%GFS_scale, pbce_a, &
                         nkblock=nkblock)
-    call e_a%free()
   endif
 
   !$omp target exit data if (use_EOS) &
@@ -2462,6 +2451,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   endif
 
   call dpa_a%free() ; call intz_dpa_a%free() ; call intx_dpa_a%free() ; call inty_dpa_a%free()
+  call e_a%free() ; call Z_0p_a%free() ; call SSH_a%free() ; call pbot_a%free()
   call tv_tmp_a%free()
 end subroutine PressureForce_FV_Bouss
 
@@ -2508,10 +2498,11 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal
     T_b            !< Top and bottom edge values for linear reconstructions
                    !! of temperature within each layer [C ~> degC].
   ! Local variables
-  type(RealArray_t) :: SSH_a, e_sal_a ! Copies of the arrays passed to calc_SAL
+  type(RealArray_t) :: SSH_a ! The container holding SSH
+  type(RealArray_t) :: e_sal_a ! A copy of e_sal passed to calc_SAL and calc_tidal_forcing_legacy
   type(RealArray_t) :: e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a ! Copies of the arrays passed to
                                                                     ! calc_tidal_forcing_legacy
-  real, dimension(SZI_(G),SZJ_(G))  :: &
+  real, dimension(:,:), contiguous, pointer :: &
     SSH         ! Sea surfae height anomaly for self-attraction and loading. Used if
                 ! CALCULATE_SAL is True and SAL_USE_BPA is False [Z ~> m].
   logical :: use_ALE         ! If true, use an ALE pressure reconstruction.
@@ -2521,6 +2512,7 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal
 
   nz = GV%ke
   Isq = G%IscB ; Ieq = G%IecB ; Jsq = G%JscB ; Jeq = G%JecB
+  call SSH_a%allocView(SSH, lb=LBOUND(e_sal), ub=UBOUND(e_sal))
 
   use_EOS = associated(tv%eqn_of_state)
   use_ALE = .false.
@@ -2541,12 +2533,11 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal
           SSH(i,j) = SSH(i,j) + h(i,j,k)*GV%H_to_Z
         enddo ; enddo
       enddo
-      call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
       call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
       call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
                     tmp_scale=US%Z_to_m)
       call e_sal_a%copy2F(e_sal)
-      call SSH_a%free() ; call e_sal_a%free()
+      call e_sal_a%free()
     endif
 
     ! Calculate and add tidal geopotential anomaly to interface height (old answers)
@@ -2608,6 +2599,8 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, ALE_CSp, e_sal
   elseif ( use_ALE .and. (CS%PF_FV_opts_CS%Recon_Scheme == 3) ) then
       call TS_PLM_WLS_edge_values(ALE_CSp, S_t, S_b, T_t, T_b, G, GV, tv, h)
   endif
+
+  call SSH_a%free()
 
 end subroutine PressureForce_FV_pre
 
