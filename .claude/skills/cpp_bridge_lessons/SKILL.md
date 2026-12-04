@@ -214,8 +214,10 @@ Wrapping raw arrays into containers at call sites is `convert_array_containers`'
 
 Kernels take a `Box_t` instead of loop-bound integers and loop with
 `do concurrent (k=bx%idxS(3):bx%idxE(3), j=bx%idxS(2):bx%idxE(2), i=bx%idxS(1):bx%idxE(1))`.
-Introducing it is `convert_array_containers`'s job (`array_container_lessons` §5). Its mirror
-`Box_C` carries `idxS`/`idxE`, which AMReX consumes as a `Box`.
+`Box_t` dummies come with `convert_array_containers` (`array_container_lessons` §5); turning the
+loops into box iterations is `convert_serial_loops_to_do_concurrent` → `convert_loops_to_box_iterators`
+→ `consolidate_iteration_boxes`. Its mirror `Box_C` carries `idxS`/`idxE`, which AMReX consumes as
+a `Box`.
 
 ## 6. Capture mode
 
@@ -292,8 +294,9 @@ A build selects exactly one infra layer, so FMS2 and TIM must offer the same pub
 ## 12. Renaming the original to `*_fortran`
 
 The rename of the `subroutine`/`end subroutine` lines is the only edit. A correctly converted
-subroutine already looks like this; if it doesn't (raw array dummies, loop-bound integers instead
-of a `Box_t`), stop and run `convert_array_containers` first rather than converting inline.
+subroutine already looks like this; if it doesn't, stop rather than converting inline: raw array
+dummies or loop-bound integer dummies need `convert_array_containers`; serial or scalar-range loops
+need `convert_serial_loops_to_do_concurrent` and `convert_loops_to_box_iterators`.
 
 ```fortran
 subroutine FOO_fortran(bx, h_in_a, h_L_a, h_R_a, h_min)

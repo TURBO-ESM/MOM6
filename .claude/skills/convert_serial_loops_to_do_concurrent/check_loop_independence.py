@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Classify the serial `do` loop nests of MOM6 subroutines for convert_serial_loops_to_do_concurrent.
 
-Usage: check_loop_independence.py <file.F90> <subroutine>[,<subroutine>...] [--drop-omp]
+Usage: check_loop_independence.py <file.F90> <subroutine>[,<subroutine>...] [--drop-omp | --drop-omp-target]
 
-  --drop-omp  the plan drops CPU OpenMP: an `!$omp` directive (other than `!$omp target`) no longer
-              keeps a loop serial; `!$acc` and `!$omp target` still do
+  --drop-omp         the plan drops CPU OpenMP: an `!$omp` directive (other than `!$omp target`)
+                     no longer keeps a loop serial; `!$acc` and `!$omp target` still do
+  --drop-omp-target  the plan drops all OpenMP, offload included: no `!$omp` directive keeps a loop
+                     serial; `!$acc` still does
 
 For every serial nest (`do a=... ; do b=...` chained on one line, or nested on following lines
 with nothing between the `do` statements) prints one of:
@@ -762,13 +764,35 @@ def h_var(st):
     return header(st)[1][0]
 
 
+def directive_start(sub, ln):
+    """First line of the directive block directly above the loop starting at sub[ln] (blank lines
+    skipped, then every consecutive `!$omp`/`!$acc` line, continuations included); ln if none."""
+    b = ln - 1
+    while b >= 0 and not sub[b].strip():
+        b -= 1
+    if b < 0 or not re.match(r'\s*!\$(omp|acc)\b', sub[b], re.I):
+        return ln
+    while b - 1 >= 0 and re.match(r'\s*!\$(omp|acc)\b', sub[b - 1], re.I):
+        b -= 1
+    return b
+
+
 def directive(lines, drop_omp):
-    """True if a directive in `lines` keeps the loop serial."""
+    """True if a directive in `lines` keeps the loop serial.  drop_omp: 0 keeps every directive,
+    1 (--drop-omp) drops CPU OpenMP, 2 (--drop-omp-target) also drops `!$omp target`.  A continuation
+    line (after a directive line ending in `&`) belongs to the directive it continues."""
+    target = False
+    cont = False
     for x in lines:
         if re.match(r'\s*!\$acc\b', x, re.I):
             return True
-        if re.match(r'\s*!\$omp\b', x, re.I) and (not drop_omp or re.search(r'\btarget\b', x, re.I)):
-            return True
+        if re.match(r'\s*!\$omp\b', x, re.I):
+            target = (cont and target) or bool(re.search(r'\btarget\b', x, re.I))
+            if not drop_omp or (drop_omp < 2 and target):
+                return True
+            cont = x.rstrip().endswith('&')
+        else:
+            cont = False
     return False
 
 
@@ -786,7 +810,7 @@ def live_after(sts, start, end, names, dummies, tab, declared):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    drop_omp = '--drop-omp' in sys.argv[1:]
+    drop_omp = 2 if '--drop-omp-target' in sys.argv[1:] else (1 if '--drop-omp' in sys.argv[1:] else 0)
     path, names = args[0], [n.lower() for n in args[1].split(',')]
     L = open(path).read().split('\n')
     tab = pure_table(L)
@@ -856,10 +880,7 @@ def main():
                     kind, why = 'SEQUENTIAL', ['scalar live after the loop (carried, or a reduction): '
                                                + ', '.join(live)]
             last = sts[b - 1][0]
-            before = ln - 1
-            while before >= 0 and not sub[before].strip():
-                before -= 1
-            span = sub[max(before, 0):last + 1]
+            span = sub[directive_start(sub, ln):last + 1]
             if directive(span, drop_omp):
                 kind, why = 'SEQUENTIAL', ['OpenMP/OpenACC directive on or in the nest: apply the '
                                            "plan's device-directive policy"] + (why if kind == 'SEQUENTIAL' else [])
@@ -882,10 +903,7 @@ def main():
                 live = live_after(sts, t, end, local + [x for _, x in inner], dummies, tab, declared)
                 if live:
                     why = ['scalar live after the loop (carried, or a reduction): ' + ', '.join(live)]
-            before = ln - 1
-            while before >= 0 and not sub[before].strip():
-                before -= 1
-            if directive(sub[max(before, 0):sts[end][0] + 1], drop_omp):
+            if directive(sub[directive_start(sub, ln):sts[end][0] + 1], drop_omp):
                 why = ["OpenMP/OpenACC directive on or in the loop: apply the plan's device-directive policy"] + why
             verdict[t] = (end, not why, why, local, [(t + 1 + n, x) for n, x in inner])
         for t, (end, ok, why, local, inner) in sorted(verdict.items()):

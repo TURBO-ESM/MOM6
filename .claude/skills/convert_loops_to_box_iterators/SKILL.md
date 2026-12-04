@@ -19,7 +19,8 @@ each grown by at most a cell or two. This skill makes that explicit: every loop 
 core box or a derived box built once from one.
 
 Campaign decisions recorded in the calling plan (`convert_calltree`) — which core boxes exist,
-staging by core (`--core`) — are applied, not re-asked. Assumes `array_container_lessons` (§5
+staging by core (`--core`), box names, the device-directive policy — are applied, not re-asked.
+Where this skill's defaults conflict with a recorded decision, the decision wins; say so. Assumes `array_container_lessons` (§5
 `Box_t` API and memory modes, §9 #3, §9 #18) is loaded this session.
 
 ## Help message
@@ -42,8 +43,17 @@ or boxes grown from them. Loop bodies are untouched.
 
 **Out of scope (header left alone):** serial `do` loops (convert them first with
 `convert_serial_loops_to_do_concurrent`); ranges clipped by non-box data (OBC
-segment bounds, a `min`/`max`, a runtime stencil not folded into a core or derived box). Loop
-bodies, index variable names/case/order, `DO_LOCALITY(...)` and `!$omp` directives never change.
+segment bounds, a runtime stencil not folded into a core or derived box). Loop bodies, index
+variable names/case/order and `DO_LOCALITY(...)` never change; `!$omp`/`!$acc` directives change
+only as the plan's recorded device-directive policy says (e.g. "OpenMP dropped": a directive on a
+converted loop is deleted with it), and are otherwise left as found.
+
+**A range clipped by `min`/`max` or another run-time scalar** is not left behind: the bridge audit
+accepts no scalar-range `do concurrent` (only OBC-clipped loops and whole-array fills). Either
+fold it into a box (a pass-loop offset uses the §5 tile pattern, technique 4; a bound chosen at run
+time becomes a root box set from those scalars, as Step 0 item 3 does for `is_Kh`), or, when
+neither reproduces the range, record it in the plan as an open question for the user before
+moving on. Never leave it unreported.
 
 ## The core technique
 
@@ -160,13 +170,15 @@ Exactly one `!!SKILLS: 0.4.0` line per touched Fortran file, after the license h
 
 ## Hard rules
 
-- Loop bodies, index variables, their order and directives never change.
+- Loop bodies, index variables and their order never change; directives change only under the
+  plan's recorded device-directive policy.
 - No derived box whose *start* crosses staggerings; every range proven in both memory modes.
 - Every box built once per call tree: a range shared by two or more subroutines is a root box
   passed down; a local is built once and freed on every exit path; never rebuilt per pass
   (§5 tile pattern instead).
 - Boxes are named by purpose (`bxHface`), never by offsets (`bxQ0_pij`).
-- No serial loop or non-box-clipped range converted.
+- No serial loop converted; a range clipped by non-box data is folded into a box or recorded as
+  a plan question, never silently left.
 - No unused bound or box dummy left, none dropped that is still read.
 - Box dummies lead, in `bxH, bxQ, bxU, bxV, bxQs` order.
 - No comments about the conversion; never claim an unrun build passed.

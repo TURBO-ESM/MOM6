@@ -31,7 +31,7 @@ do concurrent (maps) or interchange them (per-point reductions). Bodies untouche
 ## Classification (`check_loop_independence.py` in this directory)
 
 Run `check_loop_independence.py <file> <subroutines>` (add `--drop-omp` when the plan drops CPU
-OpenMP); it classifies every serial nest (`do` statements directly nested, on one line or
+OpenMP, `--drop-omp-target` when it drops offload directives too); it classifies every serial nest (`do` statements directly nested, on one line or
 consecutive lines) and is conservative: anything it cannot prove is SEQUENTIAL.
 
 **Scalars.** "Assigned before it is read" is checked per path: an assignment inside a `do` counts
@@ -66,7 +66,7 @@ does not block the levels around it).
 |---|---|---|
 | **MAP** | every array written is indexed by exactly the loop indices (or a scalar that is an index shift, `k = kstart + kk - 1`), with `:` allowed for whole dimensions; an array that is written is read only at the written point; every scalar assigned in the body is assigned before it is read and is not live after the loop (**Scalars**); no `exit`, `return`, `goto`, I/O, or `call` other than to a `pure`/`elemental` subroutine of the file (**Calls**) | one `do concurrent` over the nest's indices, in the original nest order; the assigned scalars go in `DO_LOCALITY(local(...))` |
 | **REDUCTION** | as MAP, except some targets omit the **outermost** index and are only accumulated (`X(i,j) = X(i,j) + …`) | interchange: `do concurrent` over the inner indices, the outer index as a serial `do` inside. Each point still accumulates in the original order, so the sum is bit-for-bit. |
-| **SEQUENTIAL** | anything else (carried or live-out scalars, shifted reads of a written array, inner loops, calls, a write to a scalar derived-type component, an `!$acc` or `!$omp` directive on or in the nest, unless `--drop-omp` and not `!$omp target`) | none as a whole; inner nests of a sequential loop are classified on their own (e.g. a smoothing pass loop stays serial, its sweeps convert), then its levels (below) |
+| **SEQUENTIAL** | anything else (carried or live-out scalars, shifted reads of a written array, inner loops, calls, a write to a scalar derived-type component, an `!$acc` or `!$omp` directive on or in the nest, unless `--drop-omp` and not `!$omp target`, or `--drop-omp-target` and not `!$acc`) | none as a whole; inner nests of a sequential loop are classified on their own (e.g. a smoothing pass loop stays serial, its sweeps convert), then its levels (below) |
 
 **Levels.** Every serial `do` left outside a MAP or REDUCTION nest (each level of a SEQUENTIAL
 nest, perfectly nested or not) is then classified on its own, over its whole body, inner loops
@@ -84,11 +84,21 @@ statements in their original order, so the result is bit-for-bit. A column recur
 changes: no loop is interchanged or fused.
 
 Raw-array code works the same: derived-type designators (`CS%Kh_bg_xy(I,J)`, `G%IdxCu(I,j)`) are
-treated as arrays, and a nest carrying a device directive stays serial until the plan's
-device-directive policy says how to treat it (converting it changes what runs on the device and
-what data must be there). When the plan drops CPU OpenMP (`--drop-omp`), a converted nest's
-`!$OMP parallel do` directive and its `!$OMP` continuation lines (and a matching
-`!$OMP end parallel do`) are deleted with it; `!$omp target` and `!$acc` still keep a nest serial. `cycle` is allowed in `do concurrent`; `exit` is not. Distinct array names are assumed not to
+treated as arrays, and a nest carrying a device directive is treated as the plan's recorded
+device-directive policy says (converting it changes what runs on the device and what data must be
+there); with no recorded policy it stays serial and is a question for the user.
+- **CPU OpenMP dropped** (`--drop-omp`): a converted nest's `!$OMP parallel do` directive and its
+  `!$OMP` continuation lines (and a matching `!$OMP end parallel do`) are deleted with it.
+- **Offload dropped too** (`--drop-omp-target`, e.g. "GPU comes through AMReX"): in the same commit,
+  delete the data-only directives (`target enter/exit data`, `target update`,
+  `target data … end target data`, `declare target`) with their continuation lines, and replace
+  each offloaded loop's directive (`target teams loop`, `target` + `parallel loop`) by the
+  `do concurrent` the checker proves. Cross-check its `private(...)` list against the checker's
+  `local` list (an inner loop converted to `do concurrent` scopes its own index); a difference is a
+  question for the user. Never leave an offloaded loop plain serial in a commit.
+- `!$acc` always keeps a nest serial.
+
+`cycle` is allowed in `do concurrent`; `exit` is not. Distinct array names are assumed not to
 alias; that holds for `%view` pointers of distinct containers and must be confirmed otherwise.
 **Show the table before editing.** A nest the plan expects converted that comes out SEQUENTIAL is
 a question for the user, never forced.
@@ -141,8 +151,8 @@ Run the checker on every target; table subroutine, line, nest, class, `local` li
 
 ## Invariants (hard rules)
 
-- Only loop-control statements change (and, under `--drop-omp`, the CPU OpenMP directives of the
-  loops converted); bodies, their order and arithmetic never do.
+- Only loop-control statements change (and, under `--drop-omp`/`--drop-omp-target`, the OpenMP
+  directives the plan's policy drops); bodies, their order and arithmetic never do.
 - No loop converted without the checker's MAP, REDUCTION or LEVEL-CONCURRENT verdict; no
   LEVEL-SERIAL loop forced.
 - Every scalar assigned in a converted loop is `local`.

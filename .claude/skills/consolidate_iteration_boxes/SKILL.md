@@ -8,10 +8,11 @@ argument-hint: <work-directory> <root-function> --box <name> | --kernels <k1,k2,
 
 # Consolidate a call tree's iteration boxes
 
-After `convert_loops_to_box_iterators`, every loop iterates a box, but each kernel builds its own
-boxes and names them by how they were grown (`bxH_m2ij_pi_p2j`). The halo each loop needs is then
-decided deep in the tree, far from the code that decides how much valid halo there is, and the
-names hide which points a loop covers. This skill puts the iteration spaces back in order without
+After `convert_loops_to_box_iterators`, every loop iterates a box. Trees converted before that skill
+used purpose names and root boxes have each kernel build its own boxes, named by how they were grown
+(`bxH_m2ij_pi_p2j`): the halo each loop needs is decided deep in the tree, far from the code that
+decides how much valid halo there is, and the names hide which points a loop covers. Newer trees
+mostly need only their halo decisions and comments checked. This skill puts the iteration spaces back in order without
 changing a single loop range. The model is continuity_PPM: the root grows its base box once by a
 stencil width it decides; a few descendants make one commented grow; most use what they receive.
 
@@ -29,7 +30,7 @@ Reorganise the iteration boxes of the call tree under <root-function>: base boxe
 one commented grow per local box, purpose names. Loop ranges are unchanged (bit-for-bit).
 
   --box bxQstr       Introduce one root box and replace its local grows in every kernel.
-  --kernels a,b      Clean up the local boxes of these kernels (names, comments, Rule 4).
+  --kernels a,b      Clean up the local boxes of these kernels (names, comments, per-pass boxes).
 ```
 
 ## Rules
@@ -39,7 +40,10 @@ one commented grow per local box, purpose names. Loop ranges are unchanged (bit-
    two branches that fill the same array agree) is a separate step with its own proof that the
    computational domain is unchanged; a range that turns out to be a bug is fixed in its own PR.
 2. **The root builds the base boxes:**
-   - one per stagger (`bxH`, `bxQ`, `bxU`, `bxV`), from the grid's index ranges;
+   - one per stagger (`bxH`, `bxQ`, `bxU`, `bxV`), from the grid's index ranges. Only the
+     never-bridged wrapper may read `G` (audit item 2 forbids `G%` in a bridged `_TR`): the wrapper
+     `%set`s the base boxes from `G` and passes them to `_TR`; every other root box is one grow of a
+     base box, built in the wrapper or derived in `_TR` from the boxes it receives;
    - any box that encodes a halo decision several kernels must agree on (e.g. how far out the
      viscosity coefficients are computed), built as **one grow of a base box** by widths the root
      computes from the options and the memory mode (`is - Isq` is 1 in symmetric memory and 0 in
@@ -47,13 +51,20 @@ one commented grow per local box, purpose names. Loop ranges are unchanged (bit-
    - any iteration space used by two or more kernels.
 
    Every root box has a comment giving its range, why it has that halo, and the kernels using it.
-3. **Everything else is local** to the one kernel that uses it: **one** `grow`/`growLo`/
-   `growHi`/`growBy` call on a box the kernel receives, with constant offsets or widths derived
-   from received boxes or control-structure flags, and a comment giving the range, the field(s)
-   computed, and why it is that wide. Built once per subroutine and freed on every exit path.
-4. **Check-in:** a subroutine that would keep **more than one** local box is shown to the user
-   (each box's range, fields, reason and proposed name) before it is edited. There is no hard limit;
-   the user decides which stay local and which move to the root.
+3. **Everything else is local** to the one kernel that uses it, built **once** (user rule: each
+   box is built once per call tree), with a comment giving the range, the field(s) computed, and
+   why it is that wide, and freed on every exit path. It takes one of two forms:
+   - **one** `grow`/`growLo`/`growHi`/`growBy` call on a box the kernel receives, with constant
+     offsets or widths derived from received boxes or control-structure flags, built after the
+     extraction lines;
+   - a **per-pass box** inside a serial pass loop (a k-block, a smoothing pass): `safe_alloc`ed
+     once before the loop, `%set` at the top of each pass from the bounds of the box it restricts,
+     freed once after the loop (`array_container_lessons` §5 tile pattern). Never rebuilt per pass.
+4. **Placement follows from use, no check-in:** a box used by two or more subroutines, or built in
+   more than one place, is a root box (Rule 2); a box used in one subroutine is local (Rule 3).
+   Several local boxes in one subroutine need no check-in when each is built once and used only
+   there. Ask the user only about what these rules cannot settle: a new purpose name, or a box
+   whose placement depends on a halo decision the plan doesn't record.
 5. **Names:** `bx` + the stagger of the points the loop computes (`H`, `U`, `V`, `Q`) + a short
    purpose word: `bxUdel2`, `bxQstr`. Base boxes keep their names. Take the stagger from the
    loop's range, not from how the written array is allocated: a scratch array may hold h-point
@@ -62,8 +73,9 @@ one commented grow per local box, purpose names. Loop ranges are unchanged (bit-
    memory modes. When it doesn't (the original loop is written in another stagger's indices, so the
    width would differ by one between memory modes), keep the base that does reproduce it, and say
    so in the comment ("u points; built from bxH because the range starts at is-2").
-7. **Exceptions:** boxes built per pass inside a Fortran orchestrator loop that is never bridged
-   (a smoothing pass count that sets the halo) stay where they are.
+7. **Pass loops:** a box whose range is set by an enclosing serial pass loop (a smoothing pass
+   count that sets the halo, a k-block) uses Rule 3's per-pass form; one still built with a grow
+   call per pass is converted to it in the same step.
 
 ## Steps
 
@@ -78,7 +90,7 @@ For every loop in scope (`--box`: every loop whose range equals that box's, in e
 `--kernels`: every loop of those kernels): kernel, line, box, the box's range in both memory modes and each option setting that
 changes a root box, the arrays it writes, and how many kernels use the same range. For each range,
 the grow of its own stagger box that reproduces it, or "differs between memory modes". **Show the
-table before editing**, with the proposed root/local split and names; apply the Rule 4 check-ins.
+table before editing**, with the root/local split Rule 4 gives and the proposed purpose names.
 
 ### 2. Name-clash check
 
@@ -104,8 +116,9 @@ needs none of that.
   modes and every option setting that changes a root box.
 - **Bodies:** loop bodies and every statement other than box declarations, builds, frees and the
   box name in loop headers are unchanged.
-- **Boxes:** every local box is one grow call on a received box and has a comment; every root box
-  has a comment; no box is built twice in one subroutine; every built box is freed on every exit.
+- **Boxes:** every local box is one grow call on a received box, or a per-pass box allocated
+  once and `%set` per pass (Rule 3), and has a comment; every root box has a comment; no box is
+  built twice anywhere in the tree, nor per pass; every built box is freed on every exit.
 - **Calls:** argument count, order and kind match at every call site (and in the bridge triple, if
   touched).
 - **Format:** line limit and no trailing whitespace (lessons §7); `#if` depth balanced;
@@ -121,7 +134,7 @@ One checkpoint per step, each bit-for-bit in both memory modes:
    every kernel whose loops use that range, removes their local grows of it, and re-bridges every
    kernel whose signature changed (`generate_cpp_bridge`, "Changing the signature of a bridged
    kernel"). This is where kernels lose their box arithmetic.
-2. **Then `--kernels` steps** for what stays local: names, comments, the Rule 4 check-ins.
+2. **Then `--kernels` steps** for what stays local: names, comments, per-pass boxes (Rule 3).
 
 Don't stage by the stagger of the arrays written: scratch arrays reused at two staggers make
 that grouping ambiguous.
@@ -129,10 +142,11 @@ that grouping ambiguous.
 ## Hard rules
 
 - No loop range changes; no loop body changes.
-- Every local box: one grow call on a received box, commented. More than one per subroutine is a
-  check-in with the user, never decided alone.
-- Root boxes built only at the root; no box arithmetic outside the root and the local grows,
-  except Rule 7.
+- Every box built once per call tree: shared boxes at the root, the rest local; every local box is
+  one grow call on a received box or a once-allocated per-pass box, commented; never rebuilt per
+  pass.
+- Root boxes built only at the root (base boxes from `G` only in the wrapper); no box arithmetic
+  outside the root, the local grows and the per-pass `%set`s.
 - No conversion comments ("renamed from …"); comments say what the box is for.
 - Exactly one `!!SKILLS: 0.4.0` marker per touched Fortran file, after the license header.
 
@@ -142,5 +156,5 @@ As `convert_array_containers` Step 8. Branch `claude_<lowercased root-function>_
 
 ## Output to the user
 
-The Step 1 table with the root/local split and names; the check-ins and their decisions; the
+The Step 1 table with the root/local split and names; any questions asked and their answers; the
 Step 4 results and build status; committed, or the files to commit.
