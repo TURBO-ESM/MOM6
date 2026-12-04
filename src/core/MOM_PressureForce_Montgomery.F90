@@ -283,6 +283,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   type(RealArray_t),                          intent(inout) :: eta_a !< The total column mass used to calculate
                                                                  !! PFu and PFv [H ~> kg m-2].
   ! Local variables
+  type(Box_t) :: bxH0_sk ! Iteration box [is:ie, js:je, ks+1:ke]
   real, dimension(:,:), contiguous, pointer :: bathyT ! Gcore%bathyT viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: meanSL ! Gcore%meanSL viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: IdxCu ! Gcore%IdxCu viewed as an array [L-1 ~> m-1]
@@ -363,6 +364,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   nkmb=vgrid%nk_rho_varies
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
   EOSdom(1) = Isq - (h_a%lb(1)-1) ;  EOSdom(2) = bxH0%idxE(1)+1 - (h_a%lb(1)-1)
+  bxH0_sk = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
 
   call h_a%view(h)
   call Gcore%bathyT%view(bathyT)
@@ -394,9 +396,9 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   I_gEarth = 1.0 / vgrid%g_Earth
   dp_neglect = vgrid%g_Earth * vgrid%H_to_RZ * vgrid%H_subroundoff
-  do concurrent (k=1:nz)
+  do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
     alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
-  do concurrent (k=2:nz)
+  do concurrent (k=bxH0_sk%idxS(3):bxH0_sk%idxE(3))
     dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
   if (use_p_atm) then
@@ -584,7 +586,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       enddo ; enddo
     enddo ! k-loop
   else ! .not. use_EOS
-    do concurrent (k=1:nz)
+    do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
       do concurrent (j=js:je, I=Isq:Ieq)
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * IdxCu(I,j)
       enddo
@@ -596,6 +598,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   call tv_tmp_a%free()
   call p_a%free() ; call alpha_star_a%free() ; call dz_geo_a%free() ; call SSH_a%free()
+  call bxH0_sk%free()
 end subroutine PressureForce_Mont_nonBouss
 
 !> \brief Boussinesq Montgomery-potential form of pressure gradient
@@ -860,7 +863,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
       enddo ; enddo
     enddo ! k-loop
   else ! .not. use_EOS
-    do concurrent (k=1:nz)
+    do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
       do concurrent (j=js:je, I=Isq:Ieq)
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * IdxCu(I,j)
       enddo
@@ -1159,6 +1162,7 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
   type(RealArray_t),                    intent(in)  :: alpha_star_a !< The layer specific volumes
                                                           !! (maybe compressibility compensated) [R-1 ~> m3 kg-1].
   ! Local variables
+  type(Box_t) :: bxH0_sk ! Iteration box [is:ie, js:je, ks+1:ke]
   real, dimension(:), contiguous, pointer :: Rlay ! vgrid%Rlay_a viewed as an array [R ~> kg m-3]
   real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: &
     dpbce, &      !   A barotropic correction to the pbce to enable the use of
@@ -1188,6 +1192,7 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
   EOSdom(1) = Isq - (p_a%lb(1)-1) ;  EOSdom(2) = bxH0%idxE(1)+1 - (p_a%lb(1)-1)
+  bxH0_sk = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
 
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S)
@@ -1241,9 +1246,9 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
     endif
   else ! not use_EOS
 
-    do concurrent (k=1:nz)
+    do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
       alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
-    do concurrent (k=2:nz)
+    do concurrent (k=bxH0_sk%idxS(3):bxH0_sk%idxE(3))
       dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
     do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
@@ -1267,6 +1272,7 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
     enddo
   endif
 
+  call bxH0_sk%free()
 end subroutine Set_pbce_nonBouss
 
 !> Initialize the Montgomery-potential form of PGF control structure

@@ -545,7 +545,7 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0,
                                r15(15*bxH0%idxS(1)+1:), EOS, EOSdom_h15)
       endif
 
-      do concurrent (i=is:ie) DO_LOCALITY(local(pos, intz, m))
+      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intz, m))
         intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
         do m=2,4

@@ -1234,7 +1234,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       enddo
     endif
 
-    do concurrent (k=1:nz)
+    do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
       do concurrent (j=js:je, I=Isq:Ieq)
         PFu(I,j,k) = PFu(I,j,k) - (dM(i+1,j) - dM(i,j)) * IdxCu(I,j)
       enddo
@@ -2036,7 +2036,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     enddo
   endif
 
-  do concurrent (j=js:je)
+  do concurrent (j=bxH0%idxS(2):bxH0%idxE(2))
     do k=1,nz
       do concurrent (I=Isq:Ieq)
         intx_pa(I,j,K+1) = intx_pa(I,j,K) + intx_dpa(I,j,k)
@@ -2045,7 +2045,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   enddo
   do concurrent (J=Jsq:Jeq)
     do k=1,nz
-      do concurrent (i=is:ie)
+      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1))
         inty_pa(i,J,K+1) = inty_pa(i,J,K) + inty_dpa(i,J,k)
       enddo
     enddo
@@ -2428,15 +2428,15 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
       ! Find the pressure at the mid-point of each layer.
       H_to_RL2_T2 = vgrid%g_Earth*vgrid%H_to_RZ
       if (use_p_atm) then
-        do concurrent (j=js:je, i=is:ie)
+        do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), i=bxH0%idxS(1):bxH0%idxE(1))
           p_stanley(i,j,1) = 0.5*h(i,j,1) * H_to_RL2_T2 + p_atm(i,j)
         enddo
       else
-        do concurrent (j=js:je, i=is:ie)
+        do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), i=bxH0%idxS(1):bxH0%idxE(1))
           p_stanley(i,j,1) = 0.5*h(i,j,1) * H_to_RL2_T2
         enddo
       endif
-      do k=2,nz ; do concurrent (j=js:je, i=is:ie)
+      do k=2,nz ; do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), i=bxH0%idxS(1):bxH0%idxE(1))
         p_stanley(i,j,k) = p_stanley(i,j,k-1) + 0.5*(h(i,j,k-1) + h(i,j,k)) * H_to_RL2_T2
       enddo ; enddo
     endif
