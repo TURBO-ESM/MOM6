@@ -624,7 +624,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
     if (intx_dpa_a%associated()) then
       do concurrent (j=js:je, I=Isq:Ieq) &
           DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
-          DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz))
+          DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz, m))
         ! hWght is the distance measure by which the cell is violation of
         ! hydrostatic consistency. For large hWght we bias the interpolation of
         ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -645,8 +645,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         endif
 
         intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
-        do concurrent (m=2:4) &
-            DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2))
+        do m=2,4
           wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
           wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -673,7 +672,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
     if (inty_dpa_a%associated()) then
       do concurrent (J=Jsq:Jeq, i=is:ie) &
           DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
-          DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz))
+          DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz, m))
         ! hWght is the distance measure by which the cell is violation of
         ! hydrostatic consistency. For large hWght we bias the interpolation of
         ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -694,8 +693,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         endif
 
         intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
-        do concurrent (m=2:4) &
-            DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2))
+        do m=2,4
           wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
           wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -904,7 +902,7 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_r
 
     if (intx_dza_a%associated()) then ; do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) &
         DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
-        DO_LOCALITY(local(lambda, dp, p_ave, eps, eps2, intp))
+        DO_LOCALITY(local(lambda, dp, p_ave, eps, eps2, intp, m))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -928,7 +926,7 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_r
       endif
 
       intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
-      do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dp, p_ave, eps, eps2))
+      do m=2,4
         wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
         wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -952,7 +950,7 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_r
 
     if (inty_dza_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) &
         DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
-        DO_LOCALITY(local(lambda, dp, p_ave, eps, eps2, intp))
+        DO_LOCALITY(local(lambda, dp, p_ave, eps, eps2, intp, m))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -976,7 +974,7 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_r
       endif
 
       intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
-      do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dp, p_ave, eps, eps2))
+      do m=2,4
         wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
         wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 

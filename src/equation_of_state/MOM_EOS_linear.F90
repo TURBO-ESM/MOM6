@@ -409,7 +409,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
 
     if (intx_dpa_a%associated()) then ; do concurrent (j=js:je, I=Isq:Ieq) &
         DO_LOCALITY(local(hWght, dzL, dzR, p_ave, raL, raR, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L)) &
-        DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz))
+        DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz, m))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -438,7 +438,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
 
         intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
-        do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, dz, p_ave, rho_anom))
+        do m=2,4
           wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
           wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -458,7 +458,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
 
     if (inty_dpa_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=is:ie) &
         DO_LOCALITY(local(hWght, dzL, dzR, p_ave, raL, raR, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L)) &
-        DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz))
+        DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz, m))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -487,7 +487,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
 
         intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
-        do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, dz, p_ave, rho_anom))
+        do m=2,4
           wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
           wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 

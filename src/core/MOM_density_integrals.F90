@@ -473,18 +473,18 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, r
         call calculate_density(T15, S15, p15, r15, EOS, EOSdom_q15)
       endif
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intz))
+      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intz, m))
         intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
         ! Use Boole's rule to estimate the pressure anomaly change.
         if (use_rho_ref) then
-          do concurrent (m=2:4) DO_LOCALITY(local(pos))
+          do m=2,4
             pos = i*15+(m-2)*5
             intz(m) = (G_e*dz_x(m,i)*(C1_90*( 7.0*(r15(pos+1)+r15(pos+5)) + &
                                              32.0*(r15(pos+2)+r15(pos+4)) + &
                                              12.0*r15(pos+3)) ))
           enddo
         else
-          do concurrent (m=2:4) DO_LOCALITY(local(pos))
+          do m=2,4
             pos = i*15+(m-2)*5
             intz(m) = (G_e*dz_x(m,i)*(C1_90*( 7.0*(r15(pos+1)+r15(pos+5)) + &
                                              32.0*(r15(pos+2)+r15(pos+4)) + &
@@ -547,10 +547,10 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, r
                                r15(15*bxH0%idxS(1)+1:), EOS, EOSdom_h15)
       endif
 
-      do concurrent (i=is:ie) DO_LOCALITY(local(pos, intz))
+      do concurrent (i=is:ie) DO_LOCALITY(local(pos, intz, m))
         intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m=2,4
           pos = i*15+(m-2)*5
           if (use_rho_ref) then
             intz(m) = (G_e*dz_y(m,i)*(C1_90*(7.0*(r15(pos+1)+r15(pos+5)) + &
@@ -1099,7 +1099,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
       do concurrent(k=kstart:kend, j=jstart:jend, I=istart:iend) DO_LOCALITY(local(intz, pos, ii, jj, m))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i+1,j,k)
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m = 2,4
           pos = (ii-1)*15+(m-2)*5
           intz(m) = (G_e*dz_x(m,ii,jj,k)*( C1_90*(7.0*(r15(pos+1,jj,k)+r15(pos+5,jj,k)) + &
                             32.0*(r15(pos+2,jj,k)+r15(pos+4,jj,k)) + &
@@ -1113,7 +1113,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
       do concurrent(k=kstart:kend, j=jstart:jend, I=istart:iend) DO_LOCALITY(local(intz, pos, ii, jj, m))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i+1,j,k)
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m = 2,4
           pos = (ii-1)*15+(m-2)*5
           intz(m) = (G_e*dz_x(m,ii,jj,k)*( C1_90*(7.0*(r15(pos+1,jj,k)+r15(pos+5,jj,k)) + &
                             32.0*(r15(pos+2,jj,k)+r15(pos+4,jj,k)) + &
@@ -1345,7 +1345,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
       do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend) DO_LOCALITY(local(ii,jj,intz,pos))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i,j+1,k)
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m = 2,4
           pos = (ii-1)*15+(m-2)*5
           intz(m) = (G_e*dz_y(m,ii,jj,k)*( C1_90*(7.0*(r15(pos+1,jj,k)+r15(pos+5,jj,k)) + &
                                           32.0*(r15(pos+2,jj,k)+r15(pos+4,jj,k)) + &
@@ -1359,7 +1359,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
       do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend) DO_LOCALITY(local(ii,jj,intz,pos))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i,j+1,k)
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m = 2,4
           pos = (ii-1)*15+(m-2)*5
           intz(m) = (G_e*dz_y(m,ii,jj,k)*( C1_90*(7.0*(r15(pos+1,jj,k)+r15(pos+5,jj,k)) + &
                                           32.0*(r15(pos+2,jj,k)+r15(pos+4,jj,k)) + &
@@ -1568,7 +1568,7 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
     TS15(:) = 0.
     S215(:) = 0.
 
-    do concurrent (n=1:5)
+    do n = 1, 5
       wt_t(n) = 0.25 * real(5-n)
       wt_b(n) = 1.0 - wt_t(n)
     enddo
@@ -1716,8 +1716,8 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
         call calculate_density(T15, S15, p15, r15, EOS, EOSdom_q15, rho_ref=rho_ref)
       endif
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intz))
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intz, m))
+        do m=2,4
           pos = i*15+(m-2)*5
           ! Use Boole's rule to estimate the pressure anomaly change.
           intz(m) = (G_e*dz_x(m,i)*(C1_90*( 7.0*(r15(pos+1)+r15(pos+5)) + &
@@ -1827,8 +1827,8 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b
                                r15(15*bxH0%idxS(1)+1:), EOS, EOSdom_h15, rho_ref=rho_ref)
       endif
 
-      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intz))
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intz, m))
+        do m=2,4
           ! Use Boole's rule to estimate the pressure anomaly change.
           pos = i*15+(m-2)*5
           intz(m) = (G_e*dz_y(m,i)*(C1_90*( 7.0*(r15(pos+1)+r15(pos+5)) + &
@@ -2218,10 +2218,10 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, 
       call calculate_spec_vol(T15(15*Isq+1:), S15(15*Isq+1:), p15(15*Isq+1:), &
                               a15(15*Isq+1:), EOS, EOSdom_q15, spv_ref=alpha_ref)
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intp))
+      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intp, m))
         intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
         ! Use Boole's rule to estimate the interface height anomaly change.
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m=2,4
           pos = i*15+(m-2)*5
           intp(m) = (dp_x(m,I)*( C1_90*(7.0*(a15(pos+1)+a15(pos+5)) + 32.0*(a15(pos+2)+a15(pos+4)) + &
                                     12.0*a15(pos+3)) ))
@@ -2281,11 +2281,11 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, 
       call calculate_spec_vol(T15(15*bxH0%idxS(1)+1:), S15(15*bxH0%idxS(1)+1:), p15(15*bxH0%idxS(1)+1:), &
                               a15(15*bxH0%idxS(1)+1:), EOS, EOSdom_h15, spv_ref=alpha_ref)
 
-      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intp))
+      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intp, m))
 
         intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
         ! Use Boole's rule to estimate the interface height anomaly change.
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m=2,4
           pos = i*15+(m-2)*5
           intp(m) = (dp_y(m,i)*( C1_90*(7.0*(a15(pos+1)+a15(pos+5)) + 32.0*(a15(pos+2)+a15(pos+4)) + &
                                        12.0*a15(pos+3)) ))
@@ -2434,7 +2434,7 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, kstart, kend, T_t_a, T_b_a, S
     if (MassWghtInterpVanOnly) massWeightNVonlyToggle = 0.
     p_nonvanished = p_nv
 
-    do concurrent (n=1:5) ! Note that these are reversed from int_density_dz.
+    do n = 1, 5 ! Note that these are reversed from int_density_dz.
       wt_t(n) = 0.25 * real(n-1)
       wt_b(n) = 1.0 - wt_t(n)
     enddo
@@ -2523,9 +2523,9 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, kstart, kend, T_t_a, T_b_a, S
 
       call calculate_spec_vol(T15, S15, p15, a15, EOS, EOSdom_q15, spv_ref=alpha_ref)
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intp))
+      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intp, m))
         intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m=2,4
           ! Use Boole's rule to estimate the interface height anomaly change.
           ! The integrals at the ends of the segment are already known.
           pos = I*15+(m-2)*5
@@ -2594,9 +2594,9 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, kstart, kend, T_t_a, T_b_a, S
       call calculate_spec_vol(T15(15*bxH0%idxS(1)+1:), S15(15*bxH0%idxS(1)+1:), p15(15*bxH0%idxS(1)+1:), &
                               a15(15*bxH0%idxS(1)+1:), EOS, EOSdom_h15, spv_ref=alpha_ref)
 
-      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intp))
+      do concurrent (i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(pos, intp, m))
         intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
-        do concurrent (m=2:4) DO_LOCALITY(local(pos))
+        do m=2,4
           ! Use Boole's rule to estimate the interface height anomaly change.
           ! The integrals at the ends of the segment are already known.
           pos = i*15+(m-2)*5
