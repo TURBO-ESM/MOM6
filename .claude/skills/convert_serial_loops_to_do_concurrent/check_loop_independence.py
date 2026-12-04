@@ -37,6 +37,9 @@ subscripts, or the index of an inner serial loop with constant bounds a <= b, wh
 its enddo -- and every read of it outside the loop lies in another loop, not containing this one,
 that likewise reads only what it wrote itself.  Any other subscript, a whole-array reference, or the
 array as a call actual disqualifies it (precedent `intz(5)` in the Boole's-rule integrals).
+A loop whose bounds are both integer literals (a fixed trip count: quadrature points, stencil
+taps) is never converted, alone or as a level of a nest: it is not a box range, and inside a
+converted loop it runs serially in each iteration anyway.
 An `exit` counts only against the loop it leaves.  A call to a `pure`/`elemental` subroutine of
 the same file is analysed through its dummies' intents (`in` reads, `out` writes, `inout` both,
 an undeclared intent as `inout`); any other call is SEQUENTIAL."""
@@ -610,6 +613,13 @@ def analyse(nest_vars, body, declared_arrays, tab, scratch=frozenset()):
 
 
 
+def const_count(bounds):
+    """True if a serial header's bounds ('a b') are both integer literals: a fixed trip count
+    (quadrature points, stencil taps), not a range built from box bounds."""
+    p = bounds.split()
+    return len(p) == 2 and all(re.fullmatch(r'[+-]?\d+', x) for x in p)
+
+
 def header(st):
     """('serial', [var], bounds, step) or ('concurrent', [vars], bounds, locals) for a `do`, else None."""
     m = re.match(r'do\s+concurrent\s*\(', st, re.I)
@@ -645,7 +655,7 @@ def loop_end(sts, t):
     raise ValueError('unclosed loop at statement %d' % t)
 
 
-def level(var, step, body, tab, declared, scratch=frozenset()):
+def level(var, step, body, tab, declared, scratch=frozenset(), const_bounds=False):
     """Can the serial loop over `var` become `do concurrent` with `body` (inner loops included)
     unchanged?  Every array the body writes must take `var` as a bare subscript at one fixed
     position in every reference to it, so distinct iterations touch disjoint elements."""
@@ -653,6 +663,8 @@ def level(var, step, body, tab, declared, scratch=frozenset()):
     reasons = []
     if step is not None:
         reasons.append('loop step ' + step)
+    if const_bounds:
+        reasons.append('constant trip count (not a box range)')
     for st in exits_here(body):
         reasons.append('exit: ' + st[:50])
     scalars_set, scoped, inner = [], set(), []
@@ -835,6 +847,9 @@ def main():
             body = sts[j:b - len(nest)] if all(re.match(r'(enddo|end do)', sts[x][1], re.I)
                                                for x in range(b - len(nest), b)) else sts[j:b - 1]
             kind, why, local = analyse(nest, body, declared, tab, scratch_for(sts, reads_of, k, b - 1))
+            consts = [nest[x] for x in range(len(nest)) if const_count(header(sts[k + x][1])[2])]
+            if consts and kind != 'SEQUENTIAL':
+                kind, why = 'SEQUENTIAL', ['constant trip count (not a box range): ' + ', '.join(consts)]
             if kind != 'SEQUENTIAL':
                 live = live_after(sts, k, b - 1, local, dummies, tab, declared)
                 if live:
@@ -862,7 +877,7 @@ def main():
                 continue
             end = loop_end(sts, t)
             why, local, inner = level(h[1][0], h[3], sts[t + 1:end], tab, declared,
-                                     scratch_for(sts, reads_of, t, end))
+                                     scratch_for(sts, reads_of, t, end), const_count(h[2]))
             if not why:
                 live = live_after(sts, t, end, local + [x for _, x in inner], dummies, tab, declared)
                 if live:

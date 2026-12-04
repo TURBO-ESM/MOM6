@@ -51,6 +51,11 @@ read of it outside the loop lies in another loop, not containing this one, that 
 what it wrote itself. Any other subscript, a whole-array reference or a call actual disqualifies it.
 It goes in `DO_LOCALITY(local(...))` with the scalars.
 
+**Constant trip counts.** A loop whose bounds are both integer literals (`do m=2,4` over quadrature
+points, `do n=1,5`) is never converted, alone or as a level of a nest: it is not a box range for
+`convert_loops_to_box_iterators`, and inside a converted loop it runs serially in each iteration
+anyway. Its index goes in the enclosing converted loop's `local` list, as for any inner serial loop.
+
 **Calls and `exit`.** A call to a `pure`/`elemental` subroutine of the same file is analysed
 through its dummies' intents: `in` actuals are reads, `out` actuals writes, `inout` both (an
 undeclared intent counts as `inout`); a whole-array actual written is a whole-array write. Any
