@@ -398,14 +398,12 @@ end subroutine EoS_fit_range_Wright_full
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+subroutine int_density_dz_wright_full(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
                                       intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale, &
                                       pres_scale, temp_scale, saln_scale, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0     !< The B-grid-index box of the whole column,
                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
                                                 !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
@@ -445,6 +443,7 @@ subroutine int_density_dz_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, r
   type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
+  integer :: kstart, kend ! The first and last layers to work on, the k-range of bxH0
   real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: al0_2d ! A term in the Wright EOS [m3 kg-1]
   real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: p0_2d  ! A term in the Wright EOS [Pa]
   real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: lambda_2d ! A term in the Wright EOS [m2 s-2]
@@ -505,6 +504,7 @@ subroutine int_density_dz_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, r
   integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
   nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
   if (bathyT_a%associated()) call bathyT_a%view(bathyT)
   if (SSH_a%associated()) call SSH_a%view(SSH)
@@ -690,14 +690,12 @@ end subroutine int_density_dz_wright_full
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_spec_vol_dp_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, &
+subroutine int_spec_vol_dp_wright_full(bxH0, bxQ0, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, &
                                        intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, &
                                        MassWghtInterp, SV_scale, pres_scale, temp_scale, saln_scale)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> PSU].
@@ -737,6 +735,7 @@ subroutine int_spec_vol_dp_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, 
                             !! into PSU [PSU S-1 ~> 1].
 
   ! Local variables
+  integer :: kstart, kend ! The first and last layers to work on, the k-range of bxH0
   real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: al0_2d ! A term in the Wright EOS [R-1 ~> m3 kg-1]
   real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: p0_2d  ! A term in the Wright EOS [R L2 T-2 ~> Pa]
   real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: lambda_2d ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
@@ -792,6 +791,7 @@ subroutine int_spec_vol_dp_wright_full(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, 
   integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
   nullify(intp_dza, intx_dza, inty_dza, bathyP, P_surf)
   if (bathyP_a%associated()) call bathyP_a%view(bathyP)
   if (P_surf_a%associated()) call P_surf_a%view(P_surf)

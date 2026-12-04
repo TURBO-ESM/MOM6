@@ -746,7 +746,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   if (use_EOS) then
     if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
       if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
-        call int_spec_vol_dp_generic_plm(bxH0, bxQ0, 1, nz, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, dp_neglect, &
+        call int_spec_vol_dp_generic_plm(bxH0, bxQ0, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, dp_neglect, &
                                          p_bot_a, tv_a%eqn_of_state, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, &
                                          P_surf_a=p_top_a, MassWghtInterp=CS%MassWghtInterp, &
                                          MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
@@ -757,13 +757,13 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       !            intx_dza(:,:,k), inty_dza(:,:,k), P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp)
       endif
     else
-      call int_specific_vol_dp_TR(bxH0, bxQ0, 1, nz, tv_use%T_a, tv_use%S_a, p_a, alpha_ref, tv_a%eqn_of_state, dza_a, &
+      call int_specific_vol_dp_TR(bxH0, bxQ0, tv_use%T_a, tv_use%S_a, p_a, alpha_ref, tv_a%eqn_of_state, dza_a, &
                                   intp_dza_a, intx_dza_a, inty_dza_a, halo_size=0, bathyP_a=p_bot_a, P_surf_a=p_top_a, &
                                   dP_tiny=dp_neglect, MassWghtInterp=CS%MassWghtInterp, &
                                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
     endif
     if (CS%do_MassWt_diag) &
-      call diagnose_mass_weight_p(bxH0, bxQ0, 1, nz, p_a, p_bot_a, p_top_a, dp_neglect, CS%MassWghtInterp, MassWt_u_a, &
+      call diagnose_mass_weight_p(bxH0, bxQ0, p_a, p_bot_a, p_top_a, dp_neglect, CS%MassWghtInterp, MassWt_u_a, &
                                   MassWt_v_a, MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
   else
     !$OMP parallel do default(shared) private(alpha_anom,dp)
@@ -1552,6 +1552,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   integer :: EOSdom2d(2,2)  ! The 2D compute domain for the equation of state
   integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, nz, nkmb
   integer :: i, j, k, m, kstart, kend
+  type(Box_t) :: bxHblk ! The h-point box of one block of layers, [isc:iec, jsc:jec, kstart:kend]
+  type(Box_t) :: bxQblk ! The B-grid-index box of one block of layers, [IscB:IecB, JscB:JecB, kstart:kend]
   integer :: nkblock
 
   is = bxH0%idxS(1) ; ie = bxH0%idxE(1) ; js = bxH0%idxS(2) ; je = bxH0%idxE(2) ; nz = bxH0%idxE(3)
@@ -1777,9 +1779,11 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     call e_top_a%alloc(lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)], source=e(:,:,1))
     do kstart=1,nz,nkblock
       kend = min(kstart+nkblock-1, nz)
+      bxHblk = bxH0%growBy(lo=[0,0,bxH0%idxS(3)-kstart], hi=[0,0,kend-bxH0%idxE(3)])
+      bxQblk = bxQ0%growBy(lo=[0,0,bxQ0%idxS(3)-kstart], hi=[0,0,kend-bxQ0%idxE(3)])
       if ( use_ALE .and. CS%Recon_Scheme > 0 ) then
         if ( CS%Recon_Scheme == 1 .or. CS%Recon_Scheme == 3 ) then
-          call int_density_dz_generic_plm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
+          call int_density_dz_generic_plm(bxHblk, bxQblk, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
                                           rho0_int_density, vgrid%g_Earth, dz_neglect, Gcore%bathyT, &
                                           tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, &
                                           inty_dpa_a, MassWghtInterp=CS%MassWghtInterp, &
@@ -1787,7 +1791,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
                                           MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished, &
                                           niblock=CS%niblock_plm, njblock=CS%njblock_plm)
         elseif ( CS%Recon_Scheme == 2 ) then
-          call int_density_dz_generic_ppm(bxH0, bxQ0, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
+          call int_density_dz_generic_ppm(bxHblk, bxQblk, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
                                           rho0_int_density, vgrid%g_Earth, dz_neglect, Gcore%bathyT, &
                                           tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, &
                                           inty_dpa_a, MassWghtInterp=CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
@@ -1795,7 +1799,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         endif
         ! defensive update - not sure if it works
       else
-        call int_density_dz_TR(bxH0, bxQ0, kstart, kend, tv_use%T_a, tv_use%S_a, e_a, rho_ref, rho0_int_density, &
+        call int_density_dz_TR(bxHblk, bxQblk, tv_use%T_a, tv_use%S_a, e_a, rho_ref, rho0_int_density, &
                                vgrid%g_Earth, tv_a%eqn_of_state, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, &
                                Gcore%bathyT, e_top_a, dz_neglect, CS%MassWghtInterp, Z_0p_a=Z_0p_a, &
                                MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
@@ -1806,10 +1810,11 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         enddo
       endif
       if (CS%do_MassWt_diag) then
-        call diagnose_mass_weight_Z(bxH0, bxQ0, kstart, kend, e_a, Gcore%bathyT, e_top_a, dz_neglect, &
+        call diagnose_mass_weight_Z(bxHblk, bxQblk, e_a, Gcore%bathyT, e_top_a, dz_neglect, &
                                     CS%MassWghtInterp, MassWt_u_a, MassWt_v_a, &
                                     MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=CS%h_nonvanished)
       endif
+      call bxHblk%free() ; call bxQblk%free()
     enddo
     call e_top_a%free()
   else

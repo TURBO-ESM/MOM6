@@ -436,7 +436,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       SSH(i,j) = min(-bathyT(i,j) - meanSL(i,j), 0.0)
     enddo
     if (use_EOS) then
-      call int_specific_vol_dp_TR(bxH0, bxQ0, 1, nz, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
+      call int_specific_vol_dp_TR(bxH0, bxQ0, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
                                   intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, &
                                   P_surf_a=P_surf_a, dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., &
                                   p_nv=0.0)

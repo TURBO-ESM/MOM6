@@ -278,14 +278,12 @@ end subroutine set_params_linear
 !>   This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, &
+subroutine int_density_dz_linear(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, &
                                  dRho_dS, dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                  dz_neglect, MassWghtInterp, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> ppt].
@@ -324,6 +322,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
   type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
+  integer :: kstart, kend ! The first and last layers to work on, the k-range of bxH0
   real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: z0pres ! The height at which the pressure is zero [Z ~> m]
   real :: rho_anom      ! The density anomaly from rho_ref [R ~> kg m-3].
   real :: raL, raR      ! rho_anom to the left and right [R ~> kg m-3].
@@ -357,6 +356,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
   integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
   nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
   if (bathyT_a%associated()) call bathyT_a%view(bathyT)
   if (SSH_a%associated()) call SSH_a%view(SSH)
@@ -512,14 +512,12 @@ end subroutine int_density_dz_linear
 !! pressure across layers of geopotential anomalies, which are required for
 !! calculating the finite-volume form pressure accelerations in a non-Boussinesq
 !! model.  Specific volume is assumed to vary linearly between adjacent points.
-subroutine int_spec_vol_dp_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha_ref, Rho_T0_S0, dRho_dT, dRho_dS, &
+subroutine int_spec_vol_dp_linear(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, Rho_T0_S0, dRho_dT, dRho_dS, &
                                   dRho_dp, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, &
                                   dP_neglect, MassWghtInterp)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
-  integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
-  integer,              intent(in)  :: kend   !< The index of the last layer to integrate over
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> ppt].
@@ -556,6 +554,7 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha
   integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
   ! Local variables
+  integer :: kstart, kend ! The first and last layers to work on, the k-range of bxH0
   real :: dRho          ! The density anomaly due to T, S and p [R ~> kg m-3]
   real :: lambda        ! The sound speed squared [L2 T-2 ~> m2 s-2]
   real :: eps, eps2     ! A nondimensional ratio and its square [nondim]
@@ -593,6 +592,7 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, alpha
   integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
   nullify(intp_dza, intx_dza, inty_dza, bathyP, P_surf)
   if (bathyP_a%associated()) call bathyP_a%view(bathyP)
   if (P_surf_a%associated()) call P_surf_a%view(P_surf)
