@@ -513,12 +513,16 @@ end subroutine int_density_dz_linear
 !! pressure across layers of geopotential anomalies, which are required for
 !! calculating the finite-volume form pressure accelerations in a non-Boussinesq
 !! model.  Specific volume is assumed to vary linearly between adjacent points.
-subroutine int_spec_vol_dp_linear(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, Rho_T0_S0, dRho_dT, dRho_dS, &
-                                  dRho_dp, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, &
-                                  dP_neglect, MassWghtInterp)
+subroutine int_spec_vol_dp_linear(bxH0, bxQ0, bxHdza, T_a, S_a, p_a, alpha_ref, Rho_T0_S0, dRho_dT, dRho_dS, dRho_dp, &
+                                  dza_a, intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_neglect, &
+                                  MassWghtInterp)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza    !< h-points where dza is computed,
+                                                !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in
+                                                !! i if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is
+                                                !! computed
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> ppt].
@@ -547,7 +551,6 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, Rho_T0_S
                                                  !! geopotential anomaly at the top and bottom of
                                                  !! the layer divided by the y grid spacing
                                                  !! [L2 T-2 ~> m2 s-2]
-  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a  !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
   real,                 intent(in)  :: dP_neglect !< A miniscule pressure change with
@@ -579,7 +582,7 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, Rho_T0_S
   logical :: massWeight_bug ! If true, use an incorrect expression to determine where to apply mass weighting
   real, parameter :: C1_3 = 1.0/3.0, C1_7 = 1.0/7.0, C1_9 = 1.0/9.0  ! Rational constants [nondim]
   real, parameter :: C1_6 = 1.0/6.0, C1_90 = 1.0/90.0  ! Rational constants [nondim].
-  integer :: Isq, Ieq, Jsq, Jeq, ish, ieh, jsh, jeh, i, j, m, halo
+  integer :: Isq, Ieq, Jsq, Jeq, ish, ieh, jsh, jeh, i, j, m
   real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
   real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
   real, dimension(:,:), contiguous, pointer :: dza ! Layer k of dza_a [L2 T-2 ~> m2 s-2]
@@ -615,10 +618,7 @@ subroutine int_spec_vol_dp_linear(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, Rho_T0_S
     endif
 
     Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    halo = MAX(halo_size,0)
-    ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
-    if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
-    if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
+    ish = bxHdza%idxS(1) ; ieh = bxHdza%idxE(1) ; jsh = bxHdza%idxS(2) ; jeh = bxHdza%idxE(2)
 
     do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set

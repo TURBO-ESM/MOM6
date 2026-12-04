@@ -1920,7 +1920,10 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
   type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
   type(Box_t) :: bxV0  ! The v-point box of the single layer, [isc:iec, JscB:JecB, 1:1]
+  type(Box_t) :: bxHdza ! h-points where dza is computed, [ish:ieh, jsh:jeh, 1:1]
   integer :: halo_size_val ! halo_size, or 0 if it is absent
+  integer :: halo ! halo_size_val, or 0 if it is negative
+  integer :: ish, ieh, jsh, jeh ! The i- and j-ranges where dza is computed
   real    :: dP_tiny_val ! dP_tiny, or 0 if it is absent [R L2 T-2 ~> Pa]
   integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
   logical :: MassWghtInterpVanOnly_val ! MassWghtInterpVanOnly, or false if it is absent
@@ -1945,6 +1948,12 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
   call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,1])
   call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,1])
+  halo = MAX(halo_size_val,0)
+  ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
+  if (present(intx_dza)) then ; ish = MIN(bxQ0%idxS(1),ish) ; ieh = MAX(bxQ0%idxE(1)+1,ieh) ; endif
+  if (present(inty_dza)) then ; jsh = MIN(bxQ0%idxS(2),jsh) ; jeh = MAX(bxQ0%idxE(2)+1,jeh) ; endif
+  call bxHdza%safe_alloc(ndims=3)
+  call bxHdza%set(idxS=[ish,jsh,1], idxE=[ieh,jeh,1])
   call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
   call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
   call p_a%alloc(lb=[LBOUND(p_t),1], ub=[UBOUND(p_t),2], source=reshape([p_t, p_b], [SHAPE(p_t),2]))
@@ -1958,8 +1967,8 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   if (present(bathyP)) call bathyP_a%alloc(lb=LBOUND(bathyP), ub=UBOUND(bathyP), source=bathyP)
   if (present(P_surf)) call P_surf_a%alloc(lb=LBOUND(P_surf), ub=UBOUND(P_surf), source=P_surf)
 
-  call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, intx_dza_a, &
-                              inty_dza_a, halo_size_val, bathyP_a, P_surf_a, dP_tiny_val, MassWghtInterp_val, &
+  call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+                              intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny_val, MassWghtInterp_val, &
                               MassWghtInterpVanOnly_val, p_nv_val)
 
   call dza_a%view(view3d) ; dza(:,:) = view3d(:,:,1)
@@ -1969,18 +1978,21 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   call T_a%free() ; call S_a%free() ; call p_a%free() ; call dza_a%free()
   call intp_dza_a%free() ; call intx_dza_a%free() ; call inty_dza_a%free()
   call bathyP_a%free() ; call P_surf_a%free()
-  call bxH0%free() ; call bxQ0%free() ; call bxU0%free() ; call bxV0%free()
+  call bxH0%free() ; call bxQ0%free() ; call bxU0%free() ; call bxV0%free() ; call bxHdza%free()
 
 end subroutine int_specific_vol_dp
 
 !> The implementation of int_specific_vol_dp, for layers kstart to kend of array containers.
-subroutine int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
-                                  intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+subroutine int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+                                  intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza !< h-points where dza is computed,
+                                             !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in i
+                                             !! if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is computed
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -2000,7 +2012,6 @@ subroutine int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_r
   type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the y grid spacing [L2 T-2 ~> m2 s-2]
-  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
   real,                 intent(in)  :: dP_tiny !< A minuscule pressure change with
@@ -2012,12 +2023,12 @@ subroutine int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_r
   real,                 intent(in)  :: p_nv !< Nonvanished pressure [R L2 T-2 ~> Pa]
 
   if (EOS_quadrature(EOS)) then
-    call int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
-                                     intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
-                                     MassWghtInterpVanOnly, p_nv)
+    call int_spec_vol_dp_generic_pcm(bxH0, bxQ0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, intx_dza_a, &
+                                     inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, MassWghtInterpVanOnly, &
+                                     p_nv)
   else
-    call analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
-                                      intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
+    call analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
+                                      intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
   endif
 
 end subroutine int_specific_vol_dp_TR
@@ -2027,11 +2038,14 @@ end subroutine int_specific_vol_dp_TR
 !! pressure across layers, which are required for calculating the finite-volume
 !! form pressure accelerations in a non-Boussinesq model.  There are essentially
 !! no free assumptions, apart from the use of Boole's rule quadrature to do the integrals.
-subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
-                                       intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, &
-                                       MassWghtInterp, MassWghtInterpVanOnly, p_nv)
+subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+                                       intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
+                                       MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza !< h-points where dza is computed,
+                                             !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in i
+                                             !! if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is computed
   type(RealArray_t),    intent(in)  :: T_a  !< Potential temperature of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a  !< Salinity of the layer [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -2052,7 +2066,6 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS
   type(RealArray_t),    intent(inout) :: inty_dza_a  !< The integral in y of the difference between
                             !! the geopotential anomaly at the top and bottom of the layer divided
                             !! by the y grid spacing [L2 T-2 ~> m2 s-2]
-  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
   real,                 intent(in)  :: dP_neglect !< A minuscule pressure change with
@@ -2106,7 +2119,7 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS
   integer, dimension(2) :: EOSdom_h5  ! The 5-point h-point i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_q15 ! The 3x5-point q-point i-computational domain for the equation of state
   integer, dimension(2) :: EOSdom_h15 ! The 3x5-point h-point i-computational domain for the equation of state
-  integer :: Isq, Ieq, Jsq, Jeq, ish, ieh, jsh, jeh, i, j, m, n, pos, halo
+  integer :: Isq, Ieq, Jsq, Jeq, ish, ieh, jsh, jeh, i, j, m, n, pos
   real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
   real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
   real, dimension(:,:), contiguous, pointer :: dza ! Layer k of dza_a [L2 T-2 ~> m2 s-2]
@@ -2142,10 +2155,7 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS
     endif
 
     Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    halo = MAX(halo_size,0)
-    ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
-    if (intx_dza_a%associated()) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
-    if (inty_dza_a%associated()) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
+    ish = bxHdza%idxS(1) ; ieh = bxHdza%idxE(1) ; jsh = bxHdza%idxS(2) ; jeh = bxHdza%idxE(2)
 
     do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
@@ -2173,7 +2183,7 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS
       call calculate_spec_vol(T5(5*ish+1:), S5(5*ish+1:), p5(5*ish+1:), a5(5*ish+1:), EOS, &
                               EOSdom_h5, spv_ref=alpha_ref)
 
-      do concurrent (i=ish:ieh) DO_LOCALITY(local(dp, pos, alpha_anom))
+      do concurrent (i=bxHdza%idxS(1):bxHdza%idxE(1)) DO_LOCALITY(local(dp, pos, alpha_anom))
         dp = p_b(i,j) - p_t(i,j)
         ! Use Boole's rule to estimate the interface height anomaly change.
         pos = 5*i

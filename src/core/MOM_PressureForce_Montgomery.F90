@@ -240,9 +240,10 @@ end subroutine record_PF_vgrid_consts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, &
-                                       PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, PFu_bc_diag_a, &
-                                       PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, h_a, tv_a, &
+                                       PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, &
+                                       PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, &
+                                       pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -260,6 +261,8 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI,
   type(Box_t),                                intent(in)  :: bxHisop !< h-points beside the faces in the interior
                                                                      !! layers,
                                                                      !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
+  type(Box_t),                                intent(in)  :: bxHhalo !< h-points with a halo of one point,
+                                                                     !! [is-1:ie+1, js-1:je+1, ks:ke]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(MOM_domain_type),                    pointer, intent(in) :: Domain !< The ocean model domain,
@@ -449,10 +452,9 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI,
       SSH(i,j) = min(-bathyT(i,j) - meanSL(i,j), 0.0)
     enddo
     if (use_EOS) then
-      call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
-                                  intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, &
-                                  P_surf_a=P_surf_a, dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., &
-                                  p_nv=0.0)
+      call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, bxHhalo, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, &
+                                  dz_geo_a, intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a=bathyP_a, P_surf_a=P_surf_a, &
+                                  dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., p_nv=0.0)
       do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
         do k=1,nz ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         SSH(i,j) = SSH(i,j) + I_gEarth * dz_geo(i,j,k)

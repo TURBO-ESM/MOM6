@@ -1662,12 +1662,16 @@ end function EOS_domain
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the
 !! use of Boole's rule to do the horizontal integrals, and from a truncation in the
 !! series for log(1-eps/1+eps) that assumes that |eps| < 0.34.
-subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
-                                        intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
+subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
+                                        intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, &
+                                        MassWghtInterp)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza !< h-points where dza is computed,
+                                             !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in i
+                                             !! if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is computed
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -1687,7 +1691,6 @@ subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, a
   type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the y grid spacing [L2 T-2 ~> m2 s-2]
-  integer,              intent(in)  :: halo_size !< The width of halo points on which to calculate dza.
   type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
   type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
   real,                 intent(in)  :: dP_tiny !< A miniscule pressure change with
@@ -1709,23 +1712,21 @@ subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, a
       dRdT_scale = EOS%kg_m3_to_R * EOS%C_to_degC
       dRdS_scale = EOS%kg_m3_to_R * EOS%S_to_ppt
       dRdp_scale = EOS%kg_m3_to_R * EOS%RL2_T2_to_Pa
-      call int_spec_vol_dp_linear(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
+      call int_spec_vol_dp_linear(bxH0, bxQ0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS%kg_m3_to_R*EOS%Rho_T0_S0, &
                                   dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, dRdp_scale*EOS%dRho_dp, dza_a, &
-                                  intp_dza_a, intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, &
-                                  MassWghtInterp)
+                                  intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
     case (EOS_WRIGHT)
-      call int_spec_vol_dp_wright(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, dza_a, intp_dza_a, intx_dza_a, &
-                                  inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
-                                  SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, temp_scale=EOS%C_to_degC, &
-                                  saln_scale=EOS%S_to_ppt)
+      call int_spec_vol_dp_wright(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, dza_a, intp_dza_a, intx_dza_a, &
+                                  inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, SV_scale=EOS%R_to_kg_m3, &
+                                  pres_scale=EOS%RL2_T2_to_Pa, temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_FULL)
-      call int_spec_vol_dp_wright_full(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, dza_a, intp_dza_a, &
-                                       intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright_full(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, dza_a, intp_dza_a, &
+                                       intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                        SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, temp_scale=EOS%C_to_degC, &
                                        saln_scale=EOS%S_to_ppt)
     case (EOS_WRIGHT_REDUCED)
-      call int_spec_vol_dp_wright_red(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, dza_a, intp_dza_a, &
-                                      intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
+      call int_spec_vol_dp_wright_red(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, dza_a, intp_dza_a, &
+                                      intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                       SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, temp_scale=EOS%C_to_degC, &
                                       saln_scale=EOS%S_to_ppt)
     case default

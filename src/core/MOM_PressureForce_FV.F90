@@ -776,8 +776,8 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, b
       !            intx_dza(:,:,k), inty_dza(:,:,k), P_surf=p(:,:,1), MassWghtInterp=CS%MassWghtInterp)
       endif
     else
-      call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, tv_use%T_a, tv_use%S_a, p_a, alpha_ref, tv_a%eqn_of_state, &
-                                  dza_a, intp_dza_a, intx_dza_a, inty_dza_a, halo_size=0, bathyP_a=p_bot_a, &
+      call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_use%T_a, tv_use%S_a, p_a, alpha_ref, &
+                                  tv_a%eqn_of_state, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a=p_bot_a, &
                                   P_surf_a=p_top_a, dP_tiny=dp_neglect, MassWghtInterp=CS%MassWghtInterp, &
                                   MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, p_nv=p_nonvanished)
     endif
