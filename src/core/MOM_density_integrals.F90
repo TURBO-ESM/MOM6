@@ -92,18 +92,16 @@ contains
 !! integrals in z across layers of pressure anomalies, which are
 !! required for calculating the finite-volume form pressure accelerations in a
 !! Boussinesq model.
-subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa, &
+subroutine int_density_dz(T, S, e, rho_ref, rho_0, G_e, HI, EOS, US, dpa, &
                           intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, MassWghtInterp, Z_0p, &
                           MassWghtInterpVanOnly, h_nv)
   type(hor_index_type), intent(in)  :: HI  !< Ocean horizontal index structures for the arrays
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
                         intent(in)  :: T   !< Potential temperature referenced to the surface [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
                         intent(in)  :: S   !< Salinity [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: z_t !< Height at the top of the layer in depth units [Z ~> m]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: z_b !< Height at the bottom of the layer [Z ~> m]
+  real, dimension(HI%isd:,HI%jsd:,:), &
+                        intent(in)  :: e   !< Height of interfaces [Z ~> m], with one more level than T
   real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is
                                            !! subtracted out to reduce the magnitude of each of the
                                            !! integrals.
@@ -114,18 +112,18 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
                                            !! [L2 Z-1 T-2 ~> m s-2]
   type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
   type(unit_scale_type), intent(in) :: US  !< A dimensional unit scaling type
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
                       intent(inout) :: dpa !< The change in the pressure anomaly
                                            !! across the layer [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
             optional, intent(inout) :: intz_dpa !< The integral through the thickness of the
                                            !! layer of the pressure anomaly relative to the
                                            !! anomaly at the top of the layer [R L2 Z T-2 ~> Pa m]
-  real, dimension(SZIB_(HI),SZJ_(HI)), &
+  real, dimension(HI%IsdB:,HI%jsd:,:), &
             optional, intent(inout) :: intx_dpa !< The integral in x of the difference between
                                           !! the pressure anomaly at the top and bottom of the
                                           !! layer divided by the x grid spacing [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJB_(HI)), &
+  real, dimension(HI%isd:,HI%JsdB:,:), &
             optional, intent(inout) :: inty_dpa !< The integral in y of the difference between
                                           !! the pressure anomaly at the top and bottom of the
                                           !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
@@ -146,7 +144,7 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   ! Local variables
   type(RealArray_t) :: T_a, S_a, e_a, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                        Z_0p_a ! Copies of the arrays passed to int_density_dz_TR
-  real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
+  integer :: nk ! The number of layers in T, S and dpa
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
   type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
@@ -168,24 +166,24 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
     if (BTEST(MassWghtInterp_val, 1) .and. .not.present(SSH)) call MOM_error(FATAL, &
         "int_density_dz_generic: SSH must be present if near-surface mass weighting is in use.")
   endif
+  nk = SIZE(T,3)
+  if ((SIZE(S,3) /= nk) .or. (SIZE(dpa,3) /= nk) .or. (SIZE(e,3) /= nk+1)) call MOM_error(FATAL, &
+      "int_density_dz: S and dpa must have as many layers as T, and e one more.")
 
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
-  call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
-  call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,1])
+  call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,nk])
+  call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,nk])
   call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
-  call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,1])
-  call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,1])
+  call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,nk])
+  call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,nk])
   bxHface = bxQ0%growBy(lo=[0,0,0], hi=[1,1,0])
-  call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
-  call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
-  call e_a%alloc(lb=[LBOUND(z_t),1], ub=[UBOUND(z_t),2], source=reshape([z_t, z_b], [SHAPE(z_t),2]))
-  call dpa_a%alloc(lb=[LBOUND(dpa),1], ub=[UBOUND(dpa),1], source=reshape(dpa, [SHAPE(dpa),1]))
-  if (present(intz_dpa)) call intz_dpa_a%alloc(lb=[LBOUND(intz_dpa),1], ub=[UBOUND(intz_dpa),1], &
-                                               source=reshape(intz_dpa, [SHAPE(intz_dpa),1]))
-  if (present(intx_dpa)) call intx_dpa_a%alloc(lb=[LBOUND(intx_dpa),1], ub=[UBOUND(intx_dpa),1], &
-                                               source=reshape(intx_dpa, [SHAPE(intx_dpa),1]))
-  if (present(inty_dpa)) call inty_dpa_a%alloc(lb=[LBOUND(inty_dpa),1], ub=[UBOUND(inty_dpa),1], &
-                                               source=reshape(inty_dpa, [SHAPE(inty_dpa),1]))
+  call T_a%alloc(lb=LBOUND(T), ub=UBOUND(T), source=T)
+  call S_a%alloc(lb=LBOUND(S), ub=UBOUND(S), source=S)
+  call e_a%alloc(lb=LBOUND(e), ub=UBOUND(e), source=e)
+  call dpa_a%alloc(lb=LBOUND(dpa), ub=UBOUND(dpa), source=dpa)
+  if (present(intz_dpa)) call intz_dpa_a%alloc(lb=LBOUND(intz_dpa), ub=UBOUND(intz_dpa), source=intz_dpa)
+  if (present(intx_dpa)) call intx_dpa_a%alloc(lb=LBOUND(intx_dpa), ub=UBOUND(intx_dpa), source=intx_dpa)
+  if (present(inty_dpa)) call inty_dpa_a%alloc(lb=LBOUND(inty_dpa), ub=UBOUND(inty_dpa), source=inty_dpa)
   if (present(bathyT)) call bathyT_a%alloc(lb=LBOUND(bathyT), ub=UBOUND(bathyT), source=bathyT)
   if (present(SSH)) call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
   if (present(Z_0p)) call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
@@ -194,10 +192,10 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
                          intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect_val, MassWghtInterp_val, Z_0p_a, &
                          MassWghtInterpVanOnly_val, h_nv_val)
 
-  call dpa_a%view(view3d) ; dpa(:,:) = view3d(:,:,1)
-  if (present(intz_dpa)) then ; call intz_dpa_a%view(view3d) ; intz_dpa(:,:) = view3d(:,:,1) ; endif
-  if (present(intx_dpa)) then ; call intx_dpa_a%view(view3d) ; intx_dpa(:,:) = view3d(:,:,1) ; endif
-  if (present(inty_dpa)) then ; call inty_dpa_a%view(view3d) ; inty_dpa(:,:) = view3d(:,:,1) ; endif
+  call dpa_a%copy2F(dpa)
+  if (present(intz_dpa)) call intz_dpa_a%copy2F(intz_dpa)
+  if (present(intx_dpa)) call intx_dpa_a%copy2F(intx_dpa)
+  if (present(inty_dpa)) call inty_dpa_a%copy2F(inty_dpa)
   call T_a%free() ; call S_a%free() ; call e_a%free() ; call dpa_a%free()
   call intz_dpa_a%free() ; call intx_dpa_a%free() ; call inty_dpa_a%free()
   call bathyT_a%free() ; call SSH_a%free() ; call Z_0p_a%free()
@@ -1865,37 +1863,35 @@ end subroutine int_density_dz_generic_ppm
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the
 !! use of Boole's rule to do the horizontal integrals, and from a truncation in the
 !! series for log(1-eps/1+eps) that assumes that |eps| < 0.34.
-subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
+subroutine int_specific_vol_dp(T, S, p, alpha_ref, HI, EOS, US, &
                                dza, intp_dza, intx_dza, inty_dza, halo_size, &
                                bathyP, P_surf, dP_tiny, MassWghtInterp, &
                                MassWghtInterpVanOnly, p_nv)
   type(hor_index_type), intent(in)  :: HI  !< The horizontal index structure
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
                         intent(in)  :: T   !< Potential temperature referenced to the surface [C ~> degC]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
                         intent(in)  :: S   !< Salinity [S ~> ppt]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: p_t !< Pressure at the top of the layer [R L2 T-2 ~> Pa]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
-                        intent(in)  :: p_b !< Pressure at the bottom of the layer [R L2 T-2 ~> Pa]
+  real, dimension(HI%isd:,HI%jsd:,:), &
+                        intent(in)  :: p   !< Interface pressures [R L2 T-2 ~> Pa], with one more level than T
   real,                 intent(in)  :: alpha_ref !< A mean specific volume that is subtracted out
                             !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1]
                             !! The calculation is mathematically identical with different values of
                             !! alpha_ref, but this reduces the effects of roundoff.
   type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
   type(unit_scale_type), intent(in) :: US  !< A dimensional unit scaling type
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
                         intent(inout) :: dza !< The change in the geopotential anomaly across
                             !! the layer [L2 T-2 ~> m2 s-2]
-  real, dimension(SZI_(HI),SZJ_(HI)), &
+  real, dimension(HI%isd:,HI%jsd:,:), &
               optional, intent(inout) :: intp_dza !< The integral in pressure through the layer of the
                             !! geopotential anomaly relative to the anomaly at the bottom of the
                             !! layer [R L4 T-4 ~> Pa m2 s-2]
-  real, dimension(SZIB_(HI),SZJ_(HI)), &
+  real, dimension(HI%IsdB:,HI%jsd:,:), &
               optional, intent(inout) :: intx_dza !< The integral in x of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the x grid spacing [L2 T-2 ~> m2 s-2]
-  real, dimension(SZI_(HI),SZJB_(HI)), &
+  real, dimension(HI%isd:,HI%JsdB:,:), &
               optional, intent(inout) :: inty_dza !< The integral in y of the difference between the
                             !! geopotential anomaly at the top and bottom of the layer divided by
                             !! the y grid spacing [L2 T-2 ~> m2 s-2]
@@ -1915,7 +1911,7 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   ! Local variables
   type(RealArray_t) :: T_a, S_a, p_a, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a ! Copies
                        ! of the arrays passed to int_specific_vol_dp_TR
-  real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
+  integer :: nk ! The number of layers in T, S and dza
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
   type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
@@ -1941,13 +1937,16 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
     if (BTEST(MassWghtInterp_val, 1) .and. .not.present(P_surf)) call MOM_error(FATAL, &
         "int_spec_vol_dp_generic_pcm: P_surf must be present if near-surface mass weighting is in use.")
   endif
+  nk = SIZE(T,3)
+  if ((SIZE(S,3) /= nk) .or. (SIZE(dza,3) /= nk) .or. (SIZE(p,3) /= nk+1)) call MOM_error(FATAL, &
+      "int_specific_vol_dp: S and dza must have as many layers as T, and p one more.")
 
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
-  call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
-  call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,1])
+  call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,nk])
+  call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,nk])
   call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
-  call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,1])
-  call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,1])
+  call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,nk])
+  call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,nk])
   ! dza is computed within halo_size points of bxH0, and also at the h-points on both sides of the
   ! u faces if intx_dza is requested and of the v faces if inty_dza is requested.
   halo = MAX(halo_size_val,0)
@@ -1955,16 +1954,13 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   if (present(intx_dza)) then ; ish = MIN(bxQ0%idxS(1),ish) ; ieh = MAX(bxQ0%idxE(1)+1,ieh) ; endif
   if (present(inty_dza)) then ; jsh = MIN(bxQ0%idxS(2),jsh) ; jeh = MAX(bxQ0%idxE(2)+1,jeh) ; endif
   bxHdza = bxH0%growBy(lo=[bxH0%idxS(1)-ish,bxH0%idxS(2)-jsh,0], hi=[ieh-bxH0%idxE(1),jeh-bxH0%idxE(2),0])
-  call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
-  call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
-  call p_a%alloc(lb=[LBOUND(p_t),1], ub=[UBOUND(p_t),2], source=reshape([p_t, p_b], [SHAPE(p_t),2]))
-  call dza_a%alloc(lb=[LBOUND(dza),1], ub=[UBOUND(dza),1], source=reshape(dza, [SHAPE(dza),1]))
-  if (present(intp_dza)) call intp_dza_a%alloc(lb=[LBOUND(intp_dza),1], ub=[UBOUND(intp_dza),1], &
-                                               source=reshape(intp_dza, [SHAPE(intp_dza),1]))
-  if (present(intx_dza)) call intx_dza_a%alloc(lb=[LBOUND(intx_dza),1], ub=[UBOUND(intx_dza),1], &
-                                               source=reshape(intx_dza, [SHAPE(intx_dza),1]))
-  if (present(inty_dza)) call inty_dza_a%alloc(lb=[LBOUND(inty_dza),1], ub=[UBOUND(inty_dza),1], &
-                                               source=reshape(inty_dza, [SHAPE(inty_dza),1]))
+  call T_a%alloc(lb=LBOUND(T), ub=UBOUND(T), source=T)
+  call S_a%alloc(lb=LBOUND(S), ub=UBOUND(S), source=S)
+  call p_a%alloc(lb=LBOUND(p), ub=UBOUND(p), source=p)
+  call dza_a%alloc(lb=LBOUND(dza), ub=UBOUND(dza), source=dza)
+  if (present(intp_dza)) call intp_dza_a%alloc(lb=LBOUND(intp_dza), ub=UBOUND(intp_dza), source=intp_dza)
+  if (present(intx_dza)) call intx_dza_a%alloc(lb=LBOUND(intx_dza), ub=UBOUND(intx_dza), source=intx_dza)
+  if (present(inty_dza)) call inty_dza_a%alloc(lb=LBOUND(inty_dza), ub=UBOUND(inty_dza), source=inty_dza)
   if (present(bathyP)) call bathyP_a%alloc(lb=LBOUND(bathyP), ub=UBOUND(bathyP), source=bathyP)
   if (present(P_surf)) call P_surf_a%alloc(lb=LBOUND(P_surf), ub=UBOUND(P_surf), source=P_surf)
 
@@ -1972,10 +1968,10 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
                               intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny_val, MassWghtInterp_val, &
                               MassWghtInterpVanOnly_val, p_nv_val)
 
-  call dza_a%view(view3d) ; dza(:,:) = view3d(:,:,1)
-  if (present(intp_dza)) then ; call intp_dza_a%view(view3d) ; intp_dza(:,:) = view3d(:,:,1) ; endif
-  if (present(intx_dza)) then ; call intx_dza_a%view(view3d) ; intx_dza(:,:) = view3d(:,:,1) ; endif
-  if (present(inty_dza)) then ; call inty_dza_a%view(view3d) ; inty_dza(:,:) = view3d(:,:,1) ; endif
+  call dza_a%copy2F(dza)
+  if (present(intp_dza)) call intp_dza_a%copy2F(intp_dza)
+  if (present(intx_dza)) call intx_dza_a%copy2F(intx_dza)
+  if (present(inty_dza)) call inty_dza_a%copy2F(inty_dza)
   call T_a%free() ; call S_a%free() ; call p_a%free() ; call dza_a%free()
   call intp_dza_a%free() ; call intx_dza_a%free() ; call inty_dza_a%free()
   call bathyP_a%free() ; call P_surf_a%free()
