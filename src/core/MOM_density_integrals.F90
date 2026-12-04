@@ -574,7 +574,7 @@ end subroutine int_density_dz_generic_pcm
 subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
                                       G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
                                       intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
-                                      MassWghtInterpVanOnly, h_nv, niblock, njblock)
+                                      MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
@@ -610,8 +610,6 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
                                            !! of T/S unless one side smaller than h_nv (i.e. vanished)
   real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
-  integer,              intent(in)  :: niblock !< i-block size for horizontal blocking; 0 = full domain [nondim]
-  integer,              intent(in)  :: njblock !< j-block size for horizontal blocking; 0 = full domain [nondim]
 
 ! This subroutine calculates (by numerical quadrature) integrals of
 ! pressure anomalies across layers, which are required for calculating the
@@ -677,8 +675,6 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
   endif
   ! 1. Compute vertical integrals
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
-  if (niblock > 0) ni_block = niblock
-  if (njblock > 0) nj_block = njblock
   call generic_plm_update_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                               z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
                               use_covarTS, use_varS, rho_ref, EOS)
@@ -686,8 +682,6 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
   ! 2. Compute horizontal integrals in the x direction
   if (intx_dpa_a%associated()) then
     ni_block = Ieq-Isq+1 ; nj_block = bxH0%idxE(2)-bxH0%idxS(2)+1
-    if (niblock > 0) ni_block = niblock
-    if (njblock > 0) nj_block = njblock
     call generic_plm_update_intx_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                      e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
@@ -697,8 +691,6 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
   ! 3. Compute horizontal integrals in the y direction
   if (inty_dpa_a%associated()) then
     ni_block = bxH0%idxE(1)-bxH0%idxS(1)+1 ; nj_block = Jeq-Jsq+1
-    if (niblock > 0) ni_block = niblock
-    if (njblock > 0) nj_block = njblock
     call generic_plm_update_inty_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
                                      e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
@@ -797,17 +789,15 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
 
 
   ! initialize to 0.0 to ensure garbage isn't read in calculate_density
-  do concurrent (k=kstart:kend, jj=1:njblock, ii=1:5*niblock)
-    T25(ii,jj,k) = 0.0
-    TS5(ii,jj,k) = 0.0
-    S25(ii,jj,k) = 0.0
-  enddo
+  T25(:,:,:) = 0.0
+  TS5(:,:,:) = 0.0
+  S25(:,:,:) = 0.0
 
-  do jstart=Jsq,Jeq+1,njblock ; do istart=Isq,Ieq+1,niblock
-    jend = min(Jeq+1, jstart+njblock-1)
-    iend = min(Ieq+1, istart+niblock-1)
+  jstart = Jsq ; istart = Isq
+    jend = Jeq+1
+    iend = Ieq+1
 
-    do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend)
+    do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
       ii = i-istart+1 ; jj = j-jstart+1
       dz = e(i,j,K) - e(i,j,K+1)
       do n=1,5
@@ -835,15 +825,17 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
         call calculate_density(T5, S5, p5, r5, EOS, EOSdom_h5, rho_ref=rho_ref)
       else
         call calculate_density(T5, S5, p5, r5, EOS, EOSdom_h5)
-        do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend, n=1:5)
+        do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+          do n=1,5
           ii = i-istart+1 ; jj = j-jstart+1
           u5((ii-1)*5+n,jj,k) = r5((ii-1)*5+n,jj,k) - rho_ref
+          enddo
         enddo
       endif
     endif
 
     if (use_rho_ref) then
-      do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend)
+      do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
         ii = i-istart+1 ; jj = j-jstart+1
         dz = e(i,j,K) - e(i,j,K+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
@@ -859,7 +851,7 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
         endif
       enddo
     else
-      do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend)
+      do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
         ii = i-istart+1 ; jj = j-jstart+1
         dz = e(i,j,K) - e(i,j,K+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
@@ -878,7 +870,6 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
     endif
 
 
-  enddo ; enddo
 
 end subroutine generic_plm_update_dpa
 
@@ -988,16 +979,14 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
   if (use_varS) call tv_a%varS_a%view(varS)
 
 
-  do concurrent (k=kstart:kend, jj=1:njblock, ii=1:15*niblock)
-    T215(ii,jj,k) = 0.0
-    TS15(ii,jj,k) = 0.0
-    S215(ii,jj,k) = 0.0
-  enddo
+  T215(:,:,:) = 0.0
+  TS15(:,:,:) = 0.0
+  S215(:,:,:) = 0.0
 
-  do jstart=bxH0%idxS(2),bxH0%idxE(2),njblock ; do istart=Isq,Ieq,niblock
-    jend = min(bxH0%idxE(2), jstart+njblock-1) ; iend = min(Ieq, istart+niblock-1)
+  jstart = bxH0%idxS(2) ; istart = Isq
+    jend = bxH0%idxE(2) ; iend = Ieq
 
-    do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend) &
+    do concurrent (k=kstart:kend, j=bxH0%idxS(2):bxH0%idxE(2), i=Isq:Ieq) &
         DO_LOCALITY(local(ii,jj,hWght,hWghtTop,hL,hR,iDenom,Ttl,Tbl,Ttr,Tbr,Stl,Sbl,Str,Sbr,w_left,pos))
       ii = i-istart+1 ; jj = j-jstart+1
       ! Corner values of T and S
@@ -1094,7 +1083,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
 
     ! Use Boole's rule to estimate the pressure anomaly change.
     if (use_rho_ref) then
-      do concurrent(k=kstart:kend, j=jstart:jend, I=istart:iend) DO_LOCALITY(local(intz, pos, ii, jj, m))
+      do concurrent(k=kstart:kend, j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) DO_LOCALITY(local(intz, pos, ii, jj, m))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i+1,j,k)
         do m = 2,4
@@ -1108,7 +1097,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
                               12.0*intz(3))
       enddo
     else
-      do concurrent(k=kstart:kend, j=jstart:jend, I=istart:iend) DO_LOCALITY(local(intz, pos, ii, jj, m))
+      do concurrent(k=kstart:kend, j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) DO_LOCALITY(local(intz, pos, ii, jj, m))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i+1,j,k)
         do m = 2,4
@@ -1123,7 +1112,6 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
       enddo
     endif
 
-  enddo ; enddo
 
 
 end subroutine generic_plm_update_intx_dpa
@@ -1234,16 +1222,14 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
   if (use_varS) call tv_a%varS_a%view(varS)
 
 
-  do concurrent (k=kstart:kend, jj=1:njblock, ii=1:15*niblock)
-    T215(ii,jj,k) = 0.0
-    TS15(ii,jj,k) = 0.0
-    S215(ii,jj,k) = 0.0
-  enddo
+  T215(:,:,:) = 0.0
+  TS15(:,:,:) = 0.0
+  S215(:,:,:) = 0.0
 
-  do jstart=Jsq,Jeq,njblock ; do istart=bxH0%idxS(1),bxH0%idxE(1),niblock
-    jend = min(Jeq, jstart+njblock-1) ; iend = min(bxH0%idxE(1), istart+niblock-1)
+  jstart = Jsq ; istart = bxH0%idxS(1)
+    jend = Jeq ; iend = bxH0%idxE(1)
 
-    do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend)
+    do concurrent (k=kstart:kend, j=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1))
       ii = i-istart+1 ; jj = j-jstart+1
       ! Corner values of T and S
       ! hWght is the distance measure by which the cell is violation of
@@ -1340,7 +1326,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
 
     ! Use Boole's rule to estimate the pressure anomaly change.
     if (use_rho_ref) then
-      do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend) DO_LOCALITY(local(ii,jj,intz,pos))
+      do concurrent (k=kstart:kend, j=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(ii,jj,intz,pos))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i,j+1,k)
         do m = 2,4
@@ -1354,7 +1340,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
                               12.0*intz(3))
       enddo
     else
-      do concurrent (k=kstart:kend, j=jstart:jend, i=istart:iend) DO_LOCALITY(local(ii,jj,intz,pos))
+      do concurrent (k=kstart:kend, j=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(ii,jj,intz,pos))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i,j+1,k)
         do m = 2,4
@@ -1368,7 +1354,6 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
                                  12.0*intz(3))
       enddo
     endif
-  enddo ; enddo
 
 
 end subroutine generic_plm_update_inty_dpa

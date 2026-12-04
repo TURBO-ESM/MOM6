@@ -1788,8 +1788,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
                                           tv_a%eqn_of_state, CS%use_stanley_pgf, dpa_a, intz_dpa_a, intx_dpa_a, &
                                           inty_dpa_a, MassWghtInterp=CS%MassWghtInterp, &
                                           use_inaccurate_form=CS%use_inaccurate_pgf_rho_anom, Z_0p_a=Z_0p_a, &
-                                          MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished, &
-                                          niblock=CS%niblock_plm, njblock=CS%njblock_plm)
+                                          MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
         elseif ( CS%Recon_Scheme == 2 ) then
           call int_density_dz_generic_ppm(bxHblk, bxQblk, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
                                           rho0_int_density, vgrid%g_Earth, dz_neglect, Gcore%bathyT, &
