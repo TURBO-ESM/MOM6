@@ -385,7 +385,7 @@ end subroutine record_PF_FV_AD
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHface, &
+subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHintI, bxHface, &
                                      h_a, tv_a, PFu_a, PFv_a, Gcore, Domain, Z_ref, symmetric, turns, &
                                      L_T_to_m_s, RL2_T2_to_Pa, Z_to_m, vgrid, CS, sal_opts, SAL_CSp, tide_opts, now, &
                                      have_ALE, AD_a, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
@@ -394,6 +394,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHface, &
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
   type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
@@ -1249,7 +1250,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHface, &
   endif
 
   if (pbce_a%associated()) then
-    call set_pbce_nonBouss(bxH0, bxQ0, bxHface, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
+    call set_pbce_nonBouss(bxH0, bxQ0, bxHintI, bxHface, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
   endif
 
   if (eta_a%associated()) then
