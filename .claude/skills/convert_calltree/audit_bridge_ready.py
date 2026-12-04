@@ -21,7 +21,8 @@ Checks, per Phase 3 target:
      covering every field of the type, the OBC pointer, or one opaque host-context
      `type(c_ptr) :: host` dummy that reaches Fortran-only helpers).  The three are looked up in
      the module that defines the type: the file itself, or, for a type the file imports with `use`,
-     the imported module's source (found under the repository's src/ and config_src/), or in its
+     the imported module's source (found under the repository's src/ and config_src/), or, for a
+     type defined in either, in its
      companion module <module>_containers when the type's own module is kept unchanged (e.g.
      MOM_EOS -> MOM_EOS_containers), where all three must also be public.  A polymorphic component (`class(X), allocatable :: f`, e.g.
      EOS_type's `type`) can't be mirrored: it is left out of the field comparison, and the mirror
@@ -222,6 +223,12 @@ def foreign_group(tn):
     home = type_home(tn)
     if home is None: return False, 'no bind(C) mirror for %s' % tn
     mod, text, rtn = home
+    return group_check(mod, text, rtn)
+
+
+def group_check(mod, text, rtn):
+    """Mirror, converter and capture helper of type rtn, defined in module mod (source text): looked
+    up in text, then in the companion module <mod>_containers."""
     grp = groups(text)
     mset, conv_of, rec_of = grp
     mc = mirror_of(rtn, mset)
@@ -235,7 +242,7 @@ def foreign_group(tn):
             mset, conv_of, rec_of = grp
             mc = mirror_of(rtn, mset)
             if mc: mod, mtext = mod + '_containers', ctext
-    if not mc: return False, 'no bind(C) mirror for %s' % tn
+    if not mc: return False, 'no bind(C) mirror for %s' % rtn
     if rtn not in conv_of: return False, 'mirror %s but no converter (module %s)' % (mc, mod)
     if rtn not in rec_of: return False, 'mirror %s + %s but no record_* capture helper (module %s)' % (
         mc, conv_of[rtn], mod)
@@ -291,6 +298,10 @@ def classify(name, typ):
         if tn == 'ocean_obc_type' and 'pointer' in tl: return True, 'OBC -> c_ptr'
         if tn == 'c_ptr' and name.lower() == 'host': return True, 'host context -> c_ptr'
         if type_fields(tn) is None and not mirror_of(tn): return foreign_group(tn)
+        own = re.search(r'^\s*module\s+(\w+)\s*$', src, re.M | re.I)
+        if not mirror_of(tn) and own:
+            # defined in this file and kept unchanged: the mirror may be in <module>_containers
+            return group_check(own.group(1), src, tn)
         mc = mirror_of(tn)
         if mc and tn in converters and tn in recorders:
             gaps = group_gaps(tn, mc)
