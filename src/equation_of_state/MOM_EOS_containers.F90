@@ -1,6 +1,7 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 !> The C-interoperable mirror of the equation of state structure (EOS_type) that the bridges to the
 !! C++ kernels pass, with its converter and capture helper, kept beside MOM_EOS.
