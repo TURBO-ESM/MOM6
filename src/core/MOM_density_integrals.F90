@@ -1499,7 +1499,6 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S
     varT, &     ! The SGS variance of potential temperature in tv_a [C2 ~> degC2].
     covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
                 ! [C S ~> degC ppt].
-  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
     varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
   integer :: Isq, Ieq, Jsq, Jeq, i, j, m, n, pos
   logical :: use_PPM ! If false, assume zero curvature in reconstruction, i.e. PLM
@@ -1518,6 +1517,7 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S
   integer :: k   ! Layer index to calculate integrals for
   real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
   nullify(intz_dpa, intx_dpa, inty_dpa, Z_0p)
   call T_t_a%view(T_t)
   call T_b_a%view(T_b)
