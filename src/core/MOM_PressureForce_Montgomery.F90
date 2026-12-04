@@ -3,6 +3,8 @@
 ! SPDX-License-Identifier: Apache-2.0
 !!SKILLS: 0.4.0
 
+#include <do_concurrent_compat.h>
+
 !> Provides the Montgomery potential form of pressure gradient
 module MOM_PressureForce_Mont
 
@@ -392,78 +394,74 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   I_gEarth = 1.0 / vgrid%g_Earth
   dp_neglect = vgrid%g_Earth * vgrid%H_to_RZ * vgrid%H_subroundoff
-  do k=1,nz ; alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
-  do k=2,nz ; dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
+  do concurrent (k=1:nz)
+    alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
+  do concurrent (k=2:nz)
+    dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
   if (use_p_atm) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1 ; p(i,j,1) = p_atm(i,j) ; enddo ; enddo
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      p(i,j,1) = p_atm(i,j) ; enddo
   else
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1 ; p(i,j,1) = 0.0 ; enddo ; enddo
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      p(i,j,1) = 0.0 ; enddo
   endif
-  !$OMP parallel do default(shared)
-  do j=Jsq,Jeq+1 ; do k=1,nz ; do i=Isq,Ieq+1
+  do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+    do k=1,nz ; do concurrent (i=Isq:Ieq+1)
     p(i,j,K+1) = p(i,j,K) + vgrid%g_Earth * vgrid%H_to_RZ * h(i,j,k)
   enddo ; enddo ; enddo
 
   if (eta_a%associated()) then
     Pa_to_H = 1.0 / (vgrid%g_Earth * vgrid%H_to_RZ)
     if (use_p_atm) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         eta(i,j) = (p(i,j,nz+1) - p_atm(i,j)) * Pa_to_H ! eta has the same units as h.
-      enddo ; enddo
+      enddo
     else
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         eta(i,j) = p(i,j,nz+1) * Pa_to_H ! eta has the same units as h.
-      enddo ; enddo
+      enddo
     endif
   endif
 
-  !$OMP parallel do default(shared)
-  do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
     geopot_bot(i,j) = -vgrid%g_Earth * bathyT(i,j)
-  enddo ; enddo
+  enddo
 
   ! Calculate and add the self-attraction and loading geopotential anomaly.
   if (CS%calculate_SAL) then
     !   Determine the sea surface height anomalies, to enable the calculation
     ! of self-attraction and loading.
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       SSH(i,j) = min(-bathyT(i,j) - meanSL(i,j), 0.0)
-    enddo ; enddo
+    enddo
     if (use_EOS) then
       call int_specific_vol_dp_TR(bxH0, bxQ0, 1, nz, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
                                   intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, &
                                   P_surf_a=P_surf_a, dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., &
                                   p_nv=0.0)
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do k=1,nz ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+        do k=1,nz ; do concurrent (i=Isq:Ieq+1)
         SSH(i,j) = SSH(i,j) + I_gEarth * dz_geo(i,j,k)
       enddo ; enddo ; enddo
     else
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do k=1,nz ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+        do k=1,nz ; do concurrent (i=Isq:Ieq+1)
         SSH(i,j) = SSH(i,j) + vgrid%H_to_RZ * h(i,j,k) * alpha_Lay(k)
       enddo ; enddo ; enddo
     endif
 
     call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       geopot_bot(i,j) = geopot_bot(i,j) - vgrid%g_Earth*e_sal(i,j)
-    enddo ; enddo
+    enddo
   endif
 
   ! Calculate and add the tidal geopotential anomaly.
   if (CS%tides) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       geopot_bot(i,j) = geopot_bot(i,j) - vgrid%g_Earth*(e_tide_eq(i,j) + e_tide_sal(i,j))
-    enddo ; enddo
+    enddo
   endif
 
   if (use_EOS) then
@@ -478,52 +476,53 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       call tv_tmp_a%S_a%allocView(S_tmp, lb=[h_a%lb(1),h_a%lb(2),1], ub=[h_a%ub(1),h_a%ub(2),nz])
       T_use => T_tmp ; S_use => S_tmp
       tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
-      do i=Isq,Ieq+1 ; p_ref(i) = tv_a%P_Ref ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do k=1,nkmb ; do i=Isq,Ieq+1
+        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
-        enddo ; enddo
+        enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
-        do k=nkmb+1,nz ; do i=Isq,Ieq+1
+        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
             T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
           endif
-        enddo ; enddo
+        enddo
       enddo
     else
       T_use => T ; S_use => S
       tv_use => tv_a
-      do i=Isq,Ieq+1 ; p_ref(i) = 0 ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_ref(i) = 0 ; enddo
     endif
     !$OMP parallel do default(shared) private(rho_in_situ)
     do k=1,nz ; do j=Jsq,Jeq+1
       call calculate_density(T_use(:,j,k), S_use(:,j,k), p_ref, rho_in_situ, &
                              tv_a%eqn_of_state, EOSdom)
-      do i=Isq,Ieq+1 ; alpha_star(i,j,k) = 1.0 / rho_in_situ(i) ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        alpha_star(i,j,k) = 1.0 / rho_in_situ(i) ; enddo
     enddo ; enddo
   endif                                               ! use_EOS
 
   if (use_EOS) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+      do concurrent (i=Isq:Ieq+1)
         M(i,j,nz) = geopot_bot(i,j) + p(i,j,nz+1) * alpha_star(i,j,nz)
       enddo
-      do k=nz-1,1,-1 ; do i=Isq,Ieq+1
+      do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
         M(i,j,k) = M(i,j,k+1) + p(i,j,K+1) * (alpha_star(i,j,k) - alpha_star(i,j,k+1))
       enddo ; enddo
     enddo
   else ! not use_EOS
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+      do concurrent (i=Isq:Ieq+1)
         M(i,j,nz) = geopot_bot(i,j) + p(i,j,nz+1) * alpha_Lay(nz)
       enddo
-      do k=nz-1,1,-1 ; do i=Isq,Ieq+1
+      do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
         M(i,j,k) = M(i,j,k+1) + p(i,j,K+1) * dalpha_int(K+1)
       enddo ; enddo
     enddo
@@ -531,14 +530,12 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   if (CS%GFS_scale < 1.0) then
     ! Adjust the Montgomery potential to make this a reduced gravity model.
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       dM(i,j) = (CS%GFS_scale - 1.0) * M(i,j,1)
-    enddo ; enddo
-    !$OMP parallel do default(shared)
-    do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    enddo
+    do concurrent (k=1:nz, j=Jsq:Jeq+1, i=Isq:Ieq+1)
       M(i,j,k) = M(i,j,k) + dM(i,j)
-    enddo ; enddo ; enddo
+    enddo
 
     !   Could instead do the following, to avoid taking small differences
     ! of large numbers...
@@ -567,9 +564,9 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   if (use_EOS) then
     !$OMP parallel do default(shared) private(dp_star,PFu_bc,PFv_bc)
     do k=1,nz
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         dp_star(i,j) = (p(i,j,K+1) - p(i,j,K)) + dp_neglect
-      enddo ; enddo
+      enddo
       do j=js,je ; do I=Isq,Ieq
         ! PFu_bc = p* grad alpha*
         PFu_bc = (alpha_star(i+1,j,k) - alpha_star(i,j,k)) * (IdxCu(I,j) * &
@@ -587,14 +584,13 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       enddo ; enddo
     enddo ! k-loop
   else ! .not. use_EOS
-    !$OMP parallel do default(shared)
-    do k=1,nz
-      do j=js,je ; do I=Isq,Ieq
+    do concurrent (k=1:nz)
+      do concurrent (j=js:je, I=Isq:Ieq)
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * IdxCu(I,j)
-      enddo ; enddo
-      do J=Jsq,Jeq ; do i=is,ie
+      enddo
+      do concurrent (J=Jsq:Jeq, i=is:ie)
         PFv(i,J,k) = -(M(i,j+1,k) - M(i,j,k)) * IdyCv(i,J)
-      enddo ; enddo
+      enddo
     enddo
   endif ! use_EOS
 
@@ -740,29 +736,26 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   I_Rho0 = 1.0/CS%Rho0
   G_Rho0 = vgrid%g_Earth / vgrid%Rho0
 
-  !$OMP parallel do default(shared)
-  do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
     e(i,j,nz+1) = -bathyT(i,j)
-  enddo ; enddo
+  enddo
 
   ! Calculate and add the self-attraction and loading geopotential anomaly.
   if (CS%calculate_SAL) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       e(i,j,nz+1) = e(i,j,nz+1) - e_sal(i,j)
-    enddo ; enddo
+    enddo
   endif
 
   ! Calculate and add the tidal geopotential anomaly.
   if (CS%tides) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       e(i,j,nz+1) = e(i,j,nz+1) - (e_tide_eq(i,j) + e_tide_sal(i,j))
-    enddo ; enddo
+    enddo
   endif
 
-  !$OMP parallel do default(shared)
-  do j=Jsq,Jeq+1 ; do k=nz,1,-1 ; do i=Isq,Ieq+1
+  do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+    do k=nz,1,-1 ; do concurrent (i=Isq:Ieq+1)
     e(i,j,K) = e(i,j,K+1) + h(i,j,k)*vgrid%H_to_Z
   enddo ; enddo ; enddo
 
@@ -780,27 +773,29 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
       T_use => T_tmp ; S_use => S_tmp
       tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
 
-      do i=Isq,Ieq+1 ; p_ref(i) = tv_a%P_Ref ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do k=1,nkmb ; do i=Isq,Ieq+1
+        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
-        enddo ; enddo
+        enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
 
-        do k=nkmb+1,nz ; do i=Isq,Ieq+1
+        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
             T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
           endif
-        enddo ; enddo
+        enddo
       enddo
     else
       T_use => T ; S_use => S
       tv_use => tv_a
-      do i=Isq,Ieq+1 ; p_ref(i) = 0.0 ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_ref(i) = 0.0 ; enddo
     endif
 
     ! This no longer includes any pressure dependency, since this routine
@@ -809,30 +804,29 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
     do k=1,nz ; do j=Jsq,Jeq+1
       call calculate_density(T_use(:,j,k), S_use(:,j,k), p_ref, rho_star(:,j,k), &
                              tv_a%eqn_of_state, EOSdom)
-      do i=Isq,Ieq+1 ; rho_star(i,j,k) = G_Rho0*rho_star(i,j,k) ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        rho_star(i,j,k) = G_Rho0*rho_star(i,j,k) ; enddo
     enddo ; enddo
   endif                                               ! use_EOS
 
 !    Here the layer Montgomery potentials, M, are calculated.
   if (use_EOS) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+      do concurrent (i=Isq:Ieq+1)
         M(i,j,1) = CS%GFS_scale * (rho_star(i,j,1) * e(i,j,1))
         if (use_p_atm) M(i,j,1) = M(i,j,1) + p_atm(i,j) * I_Rho0
       enddo
-      do k=2,nz ; do i=Isq,Ieq+1
+      do k=2,nz ; do concurrent (i=Isq:Ieq+1)
         M(i,j,k) = M(i,j,k-1) + (rho_star(i,j,k) - rho_star(i,j,k-1)) * e(i,j,K)
       enddo ; enddo
     enddo
   else ! not use_EOS
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+      do concurrent (i=Isq:Ieq+1)
         M(i,j,1) = g_prime(1) * e(i,j,1)
         if (use_p_atm) M(i,j,1) = M(i,j,1) + p_atm(i,j) * I_Rho0
       enddo
-      do k=2,nz ; do i=Isq,Ieq+1
+      do k=2,nz ; do concurrent (i=Isq:Ieq+1)
         M(i,j,k) = M(i,j,k-1) + g_prime(K) * e(i,j,K)
       enddo ; enddo
     enddo
@@ -847,9 +841,9 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   if (use_EOS) then
     !$OMP parallel do default(shared) private(h_star,PFu_bc,PFv_bc)
     do k=1,nz
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         h_star(i,j) = (e(i,j,K) - e(i,j,K+1)) + dz_neglect
-      enddo ; enddo
+      enddo
       do j=js,je ; do I=Isq,Ieq
         PFu_bc = -1.0*(rho_star(i+1,j,k) - rho_star(i,j,k)) * (IdxCu(I,j) * &
           ((h_star(i,j) * h_star(i+1,j) - ((e(i,j,K) * h_star(i+1,j)) + &
@@ -866,14 +860,13 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
       enddo ; enddo
     enddo ! k-loop
   else ! .not. use_EOS
-    !$OMP parallel do default(shared)
-    do k=1,nz
-      do j=js,je ; do I=Isq,Ieq
+    do concurrent (k=1:nz)
+      do concurrent (j=js:je, I=Isq:Ieq)
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * IdxCu(I,j)
-      enddo ; enddo
-      do J=Jsq,Jeq ; do i=is,ie
+      enddo
+      do concurrent (J=Jsq:Jeq, i=is:ie)
         PFv(i,J,k) = -(M(i,j+1,k) - M(i,j,k)) * IdyCv(i,J)
-      enddo ; enddo
+      enddo
     enddo
   endif ! use_EOS
 
@@ -881,21 +874,18 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
     ! eta is the sea surface height relative to a time-invariant geoid, for
     ! comparison with what is used for eta in btstep.  See how e was calculated
     ! about 200 lines above.
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       eta(i,j) = e(i,j,1)*vgrid%Z_to_H
-    enddo ; enddo
+    enddo
     if (CS%tides) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         eta(i,j) = eta(i,j) + (e_tide_eq(i,j)+e_tide_sal(i,j))*vgrid%Z_to_H
-      enddo ; enddo
+      enddo
     endif
     if (CS%calculate_SAL) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         eta(i,j) = eta(i,j) + e_sal(i,j)*vgrid%Z_to_H
-      enddo ; enddo
+      enddo
     endif
   endif
 
@@ -1062,7 +1052,6 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
   integer :: EOSdom(3,2)     ! The computational domain for the equation of state
   integer :: Isq, Ieq, Jsq, Jeq, nz, i, j, k, kstart, kend, kk
 
-  !$omp target data map(alloc: Ihtot)
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
 
   use_EOS = associated(tv_a%eqn_of_state)
@@ -1093,9 +1082,6 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
         enddo
       enddo
     else
-      !$omp target data &
-      !$omp   map(alloc: EOSdom, press, T_int, S_int, rho_in_situ) &
-      !$omp   map(alloc: dR_dT, dR_dS)
 
       Rho0xG = Rho0 * vgrid%g_Earth
       G_Rho0 = vgrid%g_Earth / vgrid%Rho0
@@ -1137,7 +1123,6 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
           enddo ; enddo
         enddo
       enddo
-      !$omp end target data
     endif
   else
     do concurrent (j=Jsq:Jeq+1)
@@ -1153,7 +1138,6 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
       enddo
     enddo
   endif
-  !$omp end target data
 end subroutine Set_pbce_Bouss
 
 !> Determines the partial derivative of the acceleration due
@@ -1220,13 +1204,12 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
   if (use_EOS) then
     if (alpha_star_a%associated()) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1
-        do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+        do concurrent (i=Isq:Ieq+1)
           C_htot(i,j) = dP_dH / ((p(i,j,nz+1)-p(i,j,1)) + dp_neglect)
           pbce(i,j,nz) = dP_dH * alpha_star(i,j,nz)
         enddo
-        do k=nz-1,1,-1 ; do i=Isq,Ieq+1
+        do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
           pbce(i,j,k) = pbce(i,j,k+1) + ((p(i,j,K+1)-p(i,j,1)) * C_htot(i,j)) * &
               (alpha_star(i,j,k) - alpha_star(i,j,k+1))
         enddo ; enddo
@@ -1236,19 +1219,19 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
       do j=Jsq,Jeq+1
         call calculate_density(T(:,j,nz), S(:,j,nz), p(:,j,nz+1), rho_in_situ, &
                                tv_a%eqn_of_state, EOSdom)
-        do i=Isq,Ieq+1
+        do concurrent (i=Isq:Ieq+1)
           C_htot(i,j) = dP_dH / ((p(i,j,nz+1)-p(i,j,1)) + dp_neglect)
           pbce(i,j,nz) = dP_dH / (rho_in_situ(i))
         enddo
         do k=nz-1,1,-1
-          do i=Isq,Ieq+1
+          do concurrent (i=Isq:Ieq+1)
             T_int(i) = 0.5*(T(i,j,k)+T(i,j,k+1))
             S_int(i) = 0.5*(S(i,j,k)+S(i,j,k+1))
           enddo
           call calculate_density(T_int, S_int, p(:,j,k+1), rho_in_situ, tv_a%eqn_of_state, EOSdom)
           call calculate_density_derivs(T_int, S_int, p(:,j,k+1), dR_dT, dR_dS, &
                                         tv_a%eqn_of_state, EOSdom)
-          do i=Isq,Ieq+1
+          do concurrent (i=Isq:Ieq+1)
             pbce(i,j,k) = pbce(i,j,k+1) + ((p(i,j,K+1)-p(i,j,1))*C_htot(i,j)) *  &
                 ((dR_dT(i)*(T(i,j,k+1)-T(i,j,k)) + &
                   dR_dS(i)*(S(i,j,k+1)-S(i,j,k))) / (rho_in_situ(i)**2))
@@ -1258,16 +1241,17 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
     endif
   else ! not use_EOS
 
-    do k=1,nz ; alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
-    do k=2,nz ; dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
+    do concurrent (k=1:nz)
+      alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
+    do concurrent (k=2:nz)
+      dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1
-      do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+      do concurrent (i=Isq:Ieq+1)
         C_htot(i,j) = dP_dH / ((p(i,j,nz+1)-p(i,j,1)) + dp_neglect)
         pbce(i,j,nz) = dP_dH * alpha_Lay(nz)
       enddo
-      do k=nz-1,1,-1 ; do i=Isq,Ieq+1
+      do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
         pbce(i,j,k) = pbce(i,j,k+1) + ((p(i,j,K+1)-p(i,j,1))*C_htot(i,j)) * dalpha_int(K+1)
       enddo ; enddo
     enddo
@@ -1275,14 +1259,12 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
   if (GFS_scale < 1.0) then
     ! Adjust the Montgomery potential to make this a reduced gravity model.
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       dpbce(i,j) = (GFS_scale - 1.0) * pbce(i,j,1)
-    enddo ; enddo
-    !$OMP parallel do default(shared)
-    do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    enddo
+    do concurrent (k=1:nz, j=Jsq:Jeq+1, i=Isq:Ieq+1)
       pbce(i,j,k) = pbce(i,j,k) + dpbce(i,j)
-    enddo ; enddo ; enddo
+    enddo
   endif
 
 end subroutine Set_pbce_nonBouss

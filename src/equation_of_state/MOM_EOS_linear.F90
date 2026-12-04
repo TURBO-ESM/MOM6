@@ -3,6 +3,8 @@
 ! SPDX-License-Identifier: Apache-2.0
 !!SKILLS: 0.4.0
 
+#include <do_concurrent_compat.h>
+
 !> A simple linear equation of state for sea water with constant coefficients
 module MOM_EOS_linear
 
@@ -386,9 +388,9 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
     GxRho = G_e * rho_0
 
     if (Z_0p_a%associated()) then
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         z0pres(i,j) = Z_0p(i,j)
-      enddo ; enddo
+      enddo
     else
       z0pres(:,:) = 0.0
     endif
@@ -396,16 +398,18 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
     do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
 
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1) DO_LOCALITY(local(dz, p_ave, rho_anom))
       dz = z_t(i,j) - z_b(i,j)
       p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
       rho_anom = (Rho_T0_S0 - rho_ref) + dRho_dT * T(i,j) + dRho_dS * S(i,j) + dRho_dp * p_ave
       dpa(i,j) = G_e * rho_anom * dz
       if (intz_dpa_a%associated()) &
         intz_dpa(i,j) = 0.5 * G_e * (rho_anom - C1_6 * dRho_dp * (GxRho * dz)) * dz**2
-    enddo ; enddo
+    enddo
 
-    if (intx_dpa_a%associated()) then ; do j=js,je ; do I=Isq,Ieq
+    if (intx_dpa_a%associated()) then ; do concurrent (j=js:je, I=Isq:Ieq) &
+        DO_LOCALITY(local(hWght, dzL, dzR, p_ave, raL, raR, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L)) &
+        DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -434,7 +438,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
 
         intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
-        do m=2,4
+        do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, dz, p_ave, rho_anom))
           wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
           wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -450,9 +454,11 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + &
                                12.0*intz(3))
       endif
-    enddo ; enddo ; endif
+    enddo ; endif
 
-    if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq ; do i=is,ie
+    if (inty_dpa_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=is:ie) &
+        DO_LOCALITY(local(hWght, dzL, dzR, p_ave, raL, raR, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L)) &
+        DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -481,7 +487,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
         hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
 
         intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
-        do m=2,4
+        do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, dz, p_ave, rho_anom))
           wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
           wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -498,7 +504,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rho_re
                                12.0*intz(3))
       endif
 
-    enddo ; enddo ; endif
+    enddo ; endif
   enddo
 end subroutine int_density_dz_linear
 

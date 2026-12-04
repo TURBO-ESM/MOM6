@@ -134,26 +134,26 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
   if (sal_opts%pbot_ref%associated()) call sal_opts%pbot_ref%view(pbot_ref)
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
-  if (sal_opts%use_bpa) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  if (sal_opts%use_bpa) then ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
     bpa(i,j) = eta(i,j) - pbot_ref(i,j)
-  enddo ; enddo ; else ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  enddo ; else ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
     bpa(i,j) = eta(i,j)
-  enddo ; enddo ; endif
+  enddo ; endif
 
   ! use the scalar approximation and/or iterative tidal SAL
   if (sal_opts%use_sal_scalar .or. sal_opts%use_tidal_sal_prev) then
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       eta_sal(i,j) = sal_opts%linear_scaling * bpa(i,j)
-    enddo ; enddo
+    enddo
 
   ! use the spherical harmonics method
   elseif (sal_opts%use_sal_sht) then
     call calc_SAL_sht(bxH0, bpa_a, eta_sal_a, CS, Domain, tmp_scale=tmp_scale)
 
   else
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       eta_sal(i,j) = 0.0
-    enddo ; enddo
+    enddo
   endif
 
   call bpa_a%free()

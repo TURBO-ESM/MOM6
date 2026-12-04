@@ -3,6 +3,8 @@
 ! SPDX-License-Identifier: Apache-2.0
 !!SKILLS: 0.4.0
 
+#include <do_concurrent_compat.h>
+
 !> Finite volume pressure gradient (integrated by quadrature or analytically)
 module MOM_PressureForce_FV
 
@@ -680,19 +682,17 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   endif
 
   if (use_p_atm) then
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       p(i,j,1) = p_atm(i,j)
-    enddo ; enddo
+    enddo
   else
     ! oneatm = 101325.0 * US%Pa_to_RL2_T2 ! 1 atm scaled to [R L2 T-2 ~> Pa]
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       p(i,j,1) = 0.0 ! or oneatm
-    enddo ; enddo
+    enddo
   endif
-  !$OMP parallel do default(shared)
-  do j=Jsq,Jeq+1 ; do k=2,nz+1 ; do i=Isq,Ieq+1
+  do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+    do k=2,nz+1 ; do concurrent (i=Isq:Ieq+1)
     p(i,j,K) = p(i,j,K-1) + H_to_RL2_T2 * h(i,j,k-1)
   enddo ; enddo ; enddo
 
@@ -706,21 +706,22 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
       call tv_tmp_a%S_a%allocView(S_tmp, lb=[h_a%lb(1),h_a%lb(2),1], ub=[h_a%ub(1),h_a%ub(2),nz])
       T_use => T_tmp ; S_use => S_tmp
       tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
-      do i=Isq,Ieq+1 ; p_ref(i) = tv_a%P_Ref ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do k=1,nkmb ; do i=Isq,Ieq+1
+        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
-        enddo ; enddo
+        enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
-        do k=nkmb+1,nz ; do i=Isq,Ieq+1
+        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
             T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
           endif
-        enddo ; enddo
+        enddo
       enddo
     else
       T_use => T ; S_use => S
@@ -731,9 +732,9 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   ! T_t, T_b, S_t and S_b were set by PressureForce_FV_pre when use_ALE and CS%Recon_Scheme is 1, 2 or 3.
   if (CS%reset_intxpa_integral .and. .not.(use_ALE .and. ((CS%Recon_Scheme == 1) .or. &
       (CS%Recon_Scheme == 2) .or. (CS%Recon_Scheme == 3)))) then
-    do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (k=1:nz, j=Jsq:Jeq+1, i=Isq:Ieq+1)
       T_b(i,j,k) = T(i,j,k) ; S_b(i,j,k) = S(i,j,k)
-    enddo ; enddo ; enddo
+    enddo
   endif
 
   if (use_EOS) then
@@ -768,17 +769,17 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     !$OMP parallel do default(shared) private(alpha_anom,dp)
     do k=1,nz
       alpha_anom = 1.0 / Rlay(k) - alpha_ref
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         dp(i,j) = H_to_RL2_T2 * h(i,j,k)
         dza(i,j,k) = alpha_anom * dp(i,j)
         intp_dza(i,j,k) = 0.5 * alpha_anom * dp(i,j)**2
-      enddo ; enddo
-      do j=js,je ; do I=Isq,Ieq
+      enddo
+      do concurrent (j=js:je, I=Isq:Ieq)
         intx_dza(i,j,k) = 0.5 * alpha_anom * (dp(i,j)+dp(i+1,j))
-      enddo ; enddo
-      do J=Jsq,Jeq ; do i=is,ie
+      enddo
+      do concurrent (J=Jsq:Jeq, i=is:ie)
         inty_dza(i,j,k) = 0.5 * alpha_anom * (dp(i,j)+dp(i,j+1))
-      enddo ; enddo
+      enddo
     enddo
   endif
   call p_top_a%free() ; call p_bot_a%free()
@@ -791,12 +792,11 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   ! inty_dza to be 3-D arrays.
 
   ! Sum vertically to determine the surface geopotential anomaly.
-  !$OMP parallel do default(shared)
-  do j=Jsq,Jeq+1
-    do i=Isq,Ieq+1
+  do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
+    do concurrent (i=Isq:Ieq+1)
       za(i,j,nz+1) = alpha_ref*p(i,j,nz+1) - vgrid%g_Earth*bathyT(i,j)
     enddo
-    do k=nz,1,-1 ; do i=Isq,Ieq+1
+    do k=nz,1,-1 ; do concurrent (i=Isq:Ieq+1)
       za(i,j,K) = za(i,j,K+1) + dza(i,j,k)
     enddo ; enddo
   enddo
@@ -804,55 +804,49 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   ! Calculate and add self-attraction and loading (SAL) geopotential height anomaly to interface height.
   if (CS%calculate_SAL) then
     if (CS%sal_use_bpa) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         pbot(i,j) = p(i,j,nz+1)
-      enddo ; enddo
+      enddo
       call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
     else
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         SSH(i,j) = (za(i,j,1) - alpha_ref*p(i,j,1)) * I_gEarth - Z_ref
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-bathyT(i,j)-meanSL(i,j), 0.0)
-      enddo ; enddo
+      enddo
       call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
     endif
 
     ! This gives new answers after the change of separating SAL from tidal forcing module.
     if ((CS%tides_answer_date>20230630) .or. (.not.vgrid%semi_Boussinesq) .or. (.not.CS%tides)) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         za(i,j,1) = za(i,j,1) - vgrid%g_Earth * e_sal(i,j)
-      enddo ; enddo
+      enddo
     endif
   endif
 
   ! Calculate and add tidal geopotential height anomaly to interface height.
   if (CS%tides) then
     if ((CS%tides_answer_date>20230630) .or. (.not.vgrid%semi_Boussinesq)) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         za(i,j,1) = za(i,j,1) - vgrid%g_Earth * (e_tidal_eq(i,j) + e_tidal_sal(i,j))
-      enddo ; enddo
+      enddo
     else  ! This block recreates older answers with tides.
       if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
       call calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
                                      now, tide_opts)
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         za(i,j,1) = za(i,j,1) - vgrid%g_Earth * e_sal_and_tide(i,j)
-      enddo ; enddo
+      enddo
     endif
   endif
 
   ! Find the height anomalies at the interfaces.  If there are no tides and no SAL,
   ! there is no need to correct za, but omitting this changes answers at roundoff.
   do k=1,nz
-    !$OMP parallel do default(shared)
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       za(i,j,K+1) = za(i,j,K) - dza(i,j,k)
-    enddo ; enddo
+    enddo
   enddo
 
   if (CS%debug) then
@@ -865,13 +859,13 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   if (CS%correction_intxpa .or. CS%reset_intxpa_integral) then
     ! Determine surface temperature and salinity for use in the pressure gradient corrections
     if (use_ALE .and. (CS%Recon_Scheme > 0)) then
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         T_top(i,j) = T_t(i,j,1) ; S_top(i,j) = S_t(i,j,1)
-      enddo ; enddo
+      enddo
     else
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         T_top(i,j) = T(i,j,1) ; S_top(i,j) = S(i,j,1)
-      enddo ; enddo
+      enddo
     endif
   endif
 
@@ -928,27 +922,23 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     ! linearly between the values at thickness points, but the bottom geopotentials
     ! will not now be linear at the sub-grid-scale.  Doing this ensures no motion
     ! with flat isopycnals, even with a nonlinear equation of state.
-    !$OMP parallel do default(shared)
-    do j=js,je ; do I=Isq,Ieq
+    do concurrent (j=js:je, I=Isq:Ieq)
       intx_za(I,j,1) = 0.5*(za(i,j,1) + za(i+1,j,1))
-    enddo ; enddo
-    !$OMP parallel do default(shared)
-    do J=Jsq,Jeq ; do i=is,ie
+    enddo
+    do concurrent (J=Jsq:Jeq, i=is:ie)
       inty_za(i,J,1) = 0.5*(za(i,j,1) + za(i,j+1,1))
-    enddo ; enddo
+    enddo
   endif
 
   do k=1,nz
-    !$OMP parallel do default(shared)
-    do j=js,je ; do I=Isq,Ieq
+    do concurrent (j=js:je, I=Isq:Ieq)
       intx_za(I,j,K+1) = intx_za(I,j,K) - intx_dza(I,j,k)
-    enddo ; enddo
+    enddo
   enddo
   do k=1,nz
-    !$OMP parallel do default(shared)
-    do J=Jsq,Jeq ; do i=is,ie
+    do concurrent (J=Jsq:Jeq, i=is:ie)
       inty_za(i,J,K+1) = inty_za(i,J,K) - inty_dza(i,J,k)
-    enddo ; enddo
+    enddo
   enddo
 
   if (CS%debug) then
@@ -966,12 +956,13 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     T_int_W(:,:) = 0.0 ; S_int_W(:,:) = 0.0 ; p_int_W(:,:) = 0.0
     T_int_E(:,:) = 0.0 ; S_int_E(:,:) = 0.0 ; p_int_E(:,:) = 0.0
     intx_za_nonlin(:,:) = 0.0 ; intx_za_cor_ri(:,:) = 0.0 ; dp_int_x(:,:) = 0.0
-    do j=js,je ; do I=Isq,Ieq
+    do concurrent (j=js:je, I=Isq:Ieq)
       seek_x_cor(I,j) = (mask2dCu(I,j) > 0.)
       delta_p_x(I,j)  = 0.0
-    enddo ; enddo
+    enddo
 
-    do j=js,je ; do I=Isq,Ieq ; if (seek_x_cor(I,j)) then
+    do concurrent (j=js:je, I=Isq:Ieq)
+      if (seek_x_cor(I,j)) then
       if ((p(i+1,j,2) >= p(i,j,1)) .and. (p(i,j,2) >= p(i+1,j,1))) then
         ! This is the typical case in the open ocean, so use the topmost interface.
         T_int_W(I,j) = T_top(i,j) ; T_int_E(I,j) = T_top(i+1,j)
@@ -981,7 +972,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
         dp_int_x(I,j) = p(i+1,j,1)-p(i,j,1)
         seek_x_cor(I,j) = .false.
       endif
-    endif ; enddo ; enddo
+    endif ; enddo
 
     do k=1,nz
       do_more_k = .false.
@@ -1009,7 +1000,8 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     if (do_more_k) then
       if (CS%reset_intxpa_flattest) then
       ! There are still points where a correction is needed, so use flattest interface
-        do j=js,je ; do I=Isq,Ieq ; if (seek_x_cor(I,j)) then
+        do concurrent (j=js:je, I=Isq:Ieq) DO_LOCALITY(local(k))
+          if (seek_x_cor(I,j)) then
           ! choose top layer first
           T_int_W(I,j) = T_top(i,j) ; T_int_E(I,j) = T_top(i+1,j)
           S_int_W(I,j) = S_top(i,j) ; S_int_E(I,j) = S_top(i+1,j)
@@ -1029,17 +1021,18 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
             endif
           enddo
         seek_x_cor(I,j) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       else
         ! There are still points where a correction is needed, so use the top interface.
-        do j=js,je ; do I=Isq,Ieq ; if (seek_x_cor(I,j)) then
+        do concurrent (j=js:je, I=Isq:Ieq)
+          if (seek_x_cor(I,j)) then
           T_int_W(I,j) = T_top(i,j) ; T_int_E(I,j) = T_top(i+1,j)
           S_int_W(I,j) = S_top(i,j) ; S_int_E(I,j) = S_top(i+1,j)
           p_int_W(I,j) = p(i,j,1) ; p_int_E(I,j) = p(i+1,j,1)
           intx_za_nonlin(I,j) = intx_za(I,j,1) - 0.5*(za(i,j,1) + za(i+1,j,1))
           dp_int_x(I,j) = p(i+1,j,1)-p(i,j,1)
           seek_x_cor(I,j) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       endif
     endif
 
@@ -1069,12 +1062,13 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     T_int_S(:,:) = 0.0 ; S_int_S(:,:) = 0.0 ; p_int_S(:,:) = 0.0
     T_int_N(:,:) = 0.0 ; S_int_N(:,:) = 0.0 ; p_int_N(:,:) = 0.0
     inty_za_nonlin(:,:) = 0.0 ; inty_za_cor_ri(:,:) = 0.0 ; dp_int_y(:,:) = 0.0
-    do J=Jsq,Jeq ; do i=is,ie
+    do concurrent (J=Jsq:Jeq, i=is:ie)
       seek_y_cor(i,J) = (mask2dCv(i,J) > 0.)
       delta_p_y(i,J) = 0.0
-    enddo ; enddo
+    enddo
 
-    do J=Jsq,Jeq ; do i=is,ie ; if (seek_y_cor(i,J)) then
+    do concurrent (J=Jsq:Jeq, i=is:ie)
+      if (seek_y_cor(i,J)) then
       if ((p(i,j+1,2) >= p(i,j,1)) .and. (p(i,j,2) >= p(i,j+1,1))) then
         ! This is the typical case in the open ocean, so use the topmost interface.
         T_int_S(i,J) = T_top(i,j) ; T_int_N(i,J) = T_top(i,j+1)
@@ -1084,7 +1078,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
         dp_int_y(i,J) = p(i,j+1,1) - p(i,j,1)
         seek_y_cor(i,J) = .false.
       endif
-    endif ; enddo ; enddo
+    endif ; enddo
 
     do k=1,nz
       do_more_k = .false.
@@ -1111,7 +1105,8 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     if (do_more_k) then
       if (CS%reset_intxpa_flattest) then
         ! There are still points where a correction is needed, so use flattest interface.
-        do J=Jsq,Jeq ; do i=is,ie ; if (seek_y_cor(i,J)) then
+        do concurrent (J=Jsq:Jeq, i=is:ie) DO_LOCALITY(local(k))
+          if (seek_y_cor(i,J)) then
           ! choose top interface first
           T_int_S(i,J) = T_top(i,j) ; T_int_N(i,J) = T_top(i,j+1)
           S_int_S(i,J) = S_top(i,j) ; S_int_N(i,J) = S_top(i,j+1)
@@ -1131,17 +1126,18 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
             endif
           enddo
           seek_y_cor(i,J) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       else
         ! There are still points where a correction is needed, so use the top interface.
-        do J=Jsq,Jeq ; do i=is,ie ; if (seek_y_cor(i,J)) then
+        do concurrent (J=Jsq:Jeq, i=is:ie)
+          if (seek_y_cor(i,J)) then
           T_int_S(i,J) = T_top(i,j) ; T_int_N(i,J) = T_top(i,j+1)
           S_int_S(i,J) = S_top(i,j) ; S_int_N(i,J) = S_top(i,j+1)
           p_int_S(i,J) = p(i,j,1) ; p_int_N(i,J) = p(i,j+1,1)
           inty_za_nonlin(i,J) = inty_za(i,J,1) - 0.5*(za(i,j,1) + za(i,j+1,1))
           dp_int_y(i,J) = p(i,j+1,1) - p(i,j,1)
           seek_y_cor(i,J) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       endif
     endif
 
@@ -1179,13 +1175,13 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
     endif
 
     ! Correct intx_pa and inty_pa at each interface using vertically constant corrections.
-    do K=1,nz+1 ; do j=js,je ; do I=Isq,Ieq
+    do concurrent (K=1:nz+1, j=js:je, I=Isq:Ieq)
       intx_za(I,j,K) = intx_za(I,j,K) + intx_za_cor_ri(I,j)
-    enddo ; enddo ; enddo
+    enddo
 
-    do K=1,nz+1 ; do J=Jsq,Jeq ; do i=is,ie
+    do concurrent (K=1:nz+1, J=Jsq:Jeq, i=is:ie)
       inty_za(i,J,K) = inty_za(i,J,K) + inty_za_cor_ri(i,J)
-    enddo ; enddo ; enddo
+    enddo
 
     if (CS%debug) then
       call uvchksum("Post-reset int[xy]_za", intx_za, inty_za, HI, haloshift=0, &
@@ -1196,28 +1192,28 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
 
   !$OMP parallel do default(shared) private(dp)
   do k=1,nz
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       dp(i,j) = H_to_RL2_T2 * h(i,j,k)
-    enddo ; enddo
+    enddo
 
     ! Find the horizontal pressure gradient accelerations.
     ! These expressions for the accelerations have been carefully checked in
     ! a set of idealized cases, and should be bug-free.
-    do j=js,je ; do I=Isq,Ieq
+    do concurrent (j=js:je, I=Isq:Ieq)
       PFu(I,j,k) = ( ((za(i,j,K+1)*dp(i,j) + intp_dza(i,j,k)) - &
                       (za(i+1,j,K+1)*dp(i+1,j) + intp_dza(i+1,j,k))) + &
                      ((dp(i+1,j) - dp(i,j)) * intx_za(I,j,K+1) - &
                       (p(i+1,j,K) - p(i,j,K)) * intx_dza(I,j,k)) ) * &
                    (2.0*IdxCu(I,j) / ((dp(i,j) + dp(i+1,j)) + dp_neglect))
-    enddo ; enddo
+    enddo
 
-    do J=Jsq,Jeq ; do i=is,ie
+    do concurrent (J=Jsq:Jeq, i=is:ie)
       PFv(i,J,k) = (((za(i,j,K+1)*dp(i,j) + intp_dza(i,j,k)) - &
                      (za(i,j+1,K+1)*dp(i,j+1) + intp_dza(i,j+1,k))) + &
                     ((dp(i,j+1) - dp(i,j)) * inty_za(i,J,K+1) - &
                      (p(i,j+1,K) - p(i,j,K)) * inty_dza(i,J,k))) * &
                     (2.0*IdyCv(i,J) / ((dp(i,j) + dp(i,j+1)) + dp_neglect))
-    enddo ; enddo
+    enddo
   enddo
 
   if (CS%GFS_scale < 1.0) then
@@ -1228,25 +1224,23 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
         call calculate_density(T_use(:,j,1), S_use(:,j,1), p(:,j,1), rho_in_situ, &
                                tv_a%eqn_of_state, EOSdom)
 
-        do i=Isq,Ieq+1
+        do concurrent (i=Isq:Ieq+1)
           dM(i,j) = (CS%GFS_scale - 1.0) * (p(i,j,1)*(1.0/rho_in_situ(i) - alpha_ref) + za(i,j,1))
         enddo
       enddo
     else
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         dM(i,j) = (CS%GFS_scale - 1.0) * (p(i,j,1)*(1.0/Rlay(1) - alpha_ref) + za(i,j,1))
-      enddo ; enddo
+      enddo
     endif
 
-    !$OMP parallel do default(shared)
-    do k=1,nz
-      do j=js,je ; do I=Isq,Ieq
+    do concurrent (k=1:nz)
+      do concurrent (j=js:je, I=Isq:Ieq)
         PFu(I,j,k) = PFu(I,j,k) - (dM(i+1,j) - dM(i,j)) * IdxCu(I,j)
-      enddo ; enddo
-      do J=Jsq,Jeq ; do i=is,ie
+      enddo
+      do concurrent (J=Jsq:Jeq, i=is:ie)
         PFv(i,J,k) = PFv(i,J,k) - (dM(i,j+1) - dM(i,j)) * IdyCv(i,J)
-      enddo ; enddo
+      enddo
     enddo
   endif
 
@@ -1257,15 +1251,13 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   if (eta_a%associated()) then
     Pa_to_H = 1.0 / (vgrid%g_Earth * vgrid%H_to_RZ)
     if (use_p_atm) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         eta(i,j) = (p(i,j,nz+1) - p_atm(i,j))*Pa_to_H ! eta has the same units as h.
-      enddo ; enddo
+      enddo
     else
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         eta(i,j) = p(i,j,nz+1)*Pa_to_H ! eta has the same units as h.
-      enddo ; enddo
+      enddo
     endif
   endif
 
@@ -1273,32 +1265,32 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore,
   if (CS%do_e_tide_diag) then
     ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
     ! New diagnostics are given for each individual field.
-    if (CS%tides_answer_date>20230630) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    if (CS%tides_answer_date>20230630) then ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       e_sal_and_tide(i,j) = e_sal(i,j) + e_tidal_eq(i,j) + e_tidal_sal(i,j)
-    enddo ; enddo ; endif
+    enddo ; endif
   endif
   if (CS%do_e_sal_diag) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
   if (CS%calculate_SAL .and. (AD_a%sal_u_a%associated() .or. AD_a%sal_v_a%associated())) then
-    if (CS%tides) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    if (CS%tides) then ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       e_sal(i,j) = e_sal(i,j) + e_tidal_sal(i,j)
-    enddo ; enddo ; endif
-    if (AD_a%sal_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+    enddo ; endif
+    if (AD_a%sal_u_a%associated()) then ; do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
       sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * vgrid%g_Earth * IdxCu(I,j)
-    enddo ; enddo ; enddo ; endif
-    if (AD_a%sal_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+    enddo ; endif
+    if (AD_a%sal_v_a%associated()) then ; do concurrent (k=1:nz, J=Jsq:Jeq, i=is:ie)
       sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * vgrid%g_Earth * IdyCv(i,J)
-    enddo ; enddo ; enddo ; endif
+    enddo ; endif
   endif
 
   if (CS%tides .and. (AD_a%tides_u_a%associated() .or. AD_a%tides_v_a%associated())) then
-    if (AD_a%tides_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+    if (AD_a%tides_u_a%associated()) then ; do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
       tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdxCu(I,j)
-    enddo ; enddo ; enddo ; endif
-    if (AD_a%tides_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+    enddo ; endif
+    if (AD_a%tides_v_a%associated()) then ; do concurrent (k=1:nz, J=Jsq:Jeq, i=is:ie)
       tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdyCv(i,J)
-    enddo ; enddo ; enddo ; endif
+    enddo ; endif
   endif
 
   call dza_a%free() ; call intp_dza_a%free() ; call intx_dza_a%free() ; call inty_dza_a%free()
@@ -1656,7 +1648,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     MassWt_u(:,:,:) = 0.0 ; MassWt_v(:,:,:) = 0.0
   endif
 
-  !$omp target enter data map(alloc: e, T_t, T_b, S_t, S_b)
 
   do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
     e(i,j,nz+1) = -bathyT(i,j)
@@ -1669,35 +1660,28 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
 
   ! Calculate and add SAL geopotential anomaly to interface height (old answers)
   if (CS%calculate_SAL .and. CS%tides_answer_date<=20250131) then
-    !$omp target update from(e(:,:,nz+1))
 
     if (CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         e(i,j,nz+1) = e(i,j,nz+1) - e_sal(i,j)
-      enddo ; enddo
+      enddo
     endif
 
-    !$omp target update to(e(:,:,nz+1))
   endif
 
   ! Calculate and add tidal geopotential anomaly to interface height (old answers)
   if (CS%tides .and. CS%tides_answer_date<=20250131) then
-    !$omp target update from(e(:,:,nz+1))
 
     if (CS%tides_answer_date>20230630) then ! answers_date between [20230701, 20250131]
-     !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         e(i,j,nz+1) = e(i,j,nz+1) - (e_tidal_eq(i,j) + e_tidal_sal(i,j))
-      enddo ; enddo
+      enddo
     else  ! answers_date before 20230701
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         e(i,j,nz+1) = e(i,j,nz+1) - e_sal_and_tide(i,j)
-      enddo ; enddo
+      enddo
     endif
 
-    !$omp target update to(e(:,:,nz+1))
   endif
 
   do concurrent(j=Jsq:Jeq+1)
@@ -1718,39 +1702,38 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
       T_use => T_tmp ; S_use => S_tmp
       tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
 
-      do i=Isq,Ieq+1 ; p_ref(i) = tv_a%P_Ref ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do k=1,nkmb ; do i=Isq,Ieq+1
+        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
-        enddo ; enddo
+        enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
 
-        do k=nkmb+1,nz ; do i=Isq,Ieq+1
+        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
             T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
           endif
-        enddo ; enddo
+        enddo
       enddo
     else
       T_use => T ; S_use => S
       tv_use => tv_a
     endif
-    !$omp target enter data map(to: tv_use, T_use, S_use)
   endif
 
   ! T_t, T_b, S_t and S_b were set by PressureForce_FV_pre when use_ALE and CS%Recon_Scheme is 1, 2 or 3.
   if (CS%reset_intxpa_integral .and. .not.(use_ALE .and. ((CS%Recon_Scheme == 1) .or. &
       (CS%Recon_Scheme == 2) .or. (CS%Recon_Scheme == 3)))) then
-    do k=1,nz ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (k=1:nz, j=Jsq:Jeq+1, i=Isq:Ieq+1)
       T_b(i,j,k) = T(i,j,k) ; S_b(i,j,k) = S(i,j,k)
-    enddo ; enddo ; enddo
+    enddo
   endif
 
-  !$omp target enter data map(alloc: pa)
 
   ! Set the surface boundary conditions on pressure anomaly and its horizontal
   ! integrals, assuming that the surface pressure anomaly varies linearly
@@ -1766,7 +1749,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   endif
 
   if (use_EOS) then
-    !$omp target enter data map(alloc: Z_0p)
     if (CS%use_SSH_in_Z0p .and. use_p_atm) then
       do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         Z_0p(i,j) = e(i,j,1) + p_atm(i,j) * I_g_rho
@@ -1780,24 +1762,18 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         Z_0p(i,j) = meanSL(i,j)
       enddo
     endif
-    !$omp target update from(Z_0p) &
-    !$omp   if((use_ALE .and. CS%Recon_Scheme == 2) .or. CS%reset_intxpa_integral .or. CS%correction_intxpa)
   endif
 
   ! Calculate 4 integrals through the layer that are required in the
   ! subsequent calculation.
-  !$omp target enter data map(alloc: dpa, intx_dpa, inty_dpa, intz_dpa)
 
   if (use_EOS) then
-    !$omp target update from(e) if( (use_ALE .and. CS%Recon_Scheme == 2) .or. &
-    !$omp                           CS%do_MassWt_diag)
 
     ! The following routine computes the integrals that are needed to
     ! calculate the pressure gradient force. Linear profiles for T and S are
     ! assumed when regridding is activated. Otherwise, the previous version
     ! is used, whereby densities within each layer are constant no matter
     ! where the layers are located.
-    !$omp target enter data map(to: tv_a)
     call e_top_a%alloc(lb=[h_a%lb(1),h_a%lb(2)], ub=[h_a%ub(1),h_a%ub(2)], source=e(:,:,1))
     do kstart=1,nz,nkblock
       kend = min(kstart+nkblock-1, nz)
@@ -1818,7 +1794,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
                                           MassWghtInterpVanOnly=CS%MassWghtInterpVanOnly, h_nv=dz_nonvanished)
         endif
         ! defensive update - not sure if it works
-        !$omp target update to(dpa, intx_dpa, inty_dpa, intz_dpa)
       else
         call int_density_dz_TR(bxH0, bxQ0, kstart, kend, tv_use%T_a, tv_use%S_a, e_a, rho_ref, rho0_int_density, &
                                vgrid%g_Earth, tv_a%eqn_of_state, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, &
@@ -1837,9 +1812,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
       endif
     enddo
     call e_top_a%free()
-    !$omp target exit data map(release: tv_a)
   else
-    !$omp target data map(alloc: dz_geo)
     do k=1,nz
       do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         dz_geo(i,j) = vgrid%g_Earth * vgrid%H_to_Z*h(i,j,k)
@@ -1853,7 +1826,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         inty_dpa(i,J,k) = 0.5*(Rlay(k) - rho_ref) * (dz_geo(i,j) + dz_geo(i,j+1))
       enddo
     enddo
-    !$omp end target data
   endif
 
   ! Set the pressure anomalies at the interfaces.
@@ -1868,54 +1840,45 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   ! Calculate and add SAL geopotential anomaly to interface height (new answers)
   if (CS%calculate_SAL .and. CS%tides_answer_date>20250131) then
     if (CS%sal_use_bpa) then
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         pbot(i,j) = pa(i,j,nz+1) - GxRho_ref * (e(i,j,nz+1) - Z_ref)
-      enddo ; enddo
+      enddo
       call calc_SAL(bxH0, bxQ0, pbot_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
     else
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         SSH(i,j) = e(i,j,1) - Z_ref
         ! Remove above sea level topography at floodable cells
         SSH(i,j) = SSH(i,j) - max(-bathyT(i,j)-meanSL(i,j), 0.0)
-      enddo ; enddo
+      enddo
       call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
     endif
-    if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    if (.not.CS%bq_sal_tides) then ; do concurrent (K=1:nz+1, j=Jsq:Jeq+1, i=Isq:Ieq+1)
         e(i,j,K) = e(i,j,K) - e_sal(i,j)
         pa(i,j,K) = pa(i,j,K) - GxRho_ref * e_sal(i,j)
-      enddo ; enddo
     enddo ; endif
   endif
 
   ! Calculate and add tidal geopotential anomaly to interface height (new answers)
   if (CS%tides .and. CS%tides_answer_date>20250131) then
-    if (.not.CS%bq_sal_tides) then ; do K=1,nz+1
-      !$OMP parallel do default(shared)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    if (.not.CS%bq_sal_tides) then ; do concurrent (K=1:nz+1, j=Jsq:Jeq+1, i=Isq:Ieq+1)
         e(i,j,K) = e(i,j,K) - (e_tidal_eq(i,j) + e_tidal_sal(i,j))
         pa(i,j,K) = pa(i,j,K) - GxRho_ref * (e_tidal_eq(i,j) + e_tidal_sal(i,j))
-      enddo ; enddo
     enddo ; endif
   endif
 
   if (CS%correction_intxpa .or. CS%reset_intxpa_integral) then
     ! Determine surface temperature and salinity for use in the pressure gradient corrections
     if (use_ALE .and. (CS%Recon_Scheme > 0)) then
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         T_top(i,j) = T_t(i,j,1) ; S_top(i,j) = S_t(i,j,1)
-      enddo ; enddo
+      enddo
     else
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         T_top(i,j) = T(i,j,1) ; S_top(i,j) = S(i,j,1)
-      enddo ; enddo
+      enddo
     endif
   endif
 
-  !$omp target enter data map(alloc: intx_pa, inty_pa)
   if (CS%correction_intxpa) then
     ! TODO needs to be moved to GPU
 
@@ -1923,7 +1886,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     !$OMP parallel do default(shared) private(p_surf_EOS)
     do j=Jsq,Jeq+1
       ! P_surf_EOS here is consistent with the pressure that is used in the int_density_dz routines.
-      do i=Isq,Ieq+1 ; p_surf_EOS(i) = -GxRho0*(e(i,j,1) - Z_0p(i,j)) ; enddo
+      do concurrent (i=Isq:Ieq+1)
+        p_surf_EOS(i) = -GxRho0*(e(i,j,1) - Z_0p(i,j)) ; enddo
       call calculate_density(T_top(:,j), S_top(:,j), p_surf_EOS, rho_top(:,j), &
                              tv_a%eqn_of_state, EOSdom, rho_ref=rho_ref)
     enddo
@@ -2055,7 +2019,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     endif
 
     ! TODO until moved to GPU
-    !$omp target update to(intx_pa, inty_pa)
   else
     ! Set the surface boundary conditions on the horizontally integrated pressure anomaly,
     ! assuming that the surface pressure anomaly varies linearly in x and y.
@@ -2089,18 +2052,18 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     ! reset intxpa there, then adjust intxpa throughout the water column.
 
     ! TODO temporarily move back to CPU
-    !$omp target update from(intx_pa, inty_pa)
 
     ! Zero out the 2-d arrays that will be set from various reference interfaces.
     T_int_W(:,:) = 0.0 ; S_int_W(:,:) = 0.0 ; p_int_W(:,:) = 0.0
     T_int_E(:,:) = 0.0 ; S_int_E(:,:) = 0.0 ; p_int_E(:,:) = 0.0
     intx_pa_nonlin(:,:) = 0.0 ; dgeo_x(:,:) = 0.0 ; intx_pa_cor_ri(:,:) = 0.0
-    do j=js,je ; do I=Isq,Ieq
+    do concurrent (j=js:je, I=Isq:Ieq)
       seek_x_cor(I,j) = (mask2dCu(I,j) > 0.)
       delta_z_x(I,j)  = 0.0
-    enddo ; enddo
+    enddo
 
-    do j=js,je ; do I=Isq,Ieq ; if (seek_x_cor(I,j)) then
+    do concurrent (j=js:je, I=Isq:Ieq)
+      if (seek_x_cor(I,j)) then
       if ((e(i+1,j,2) <= e(i,j,1)) .and. (e(i,j,2) <= e(i+1,j,1))) then
         ! This is a typical case in the open ocean, so use the topmost interface.
         T_int_W(I,j) = T_top(i,j) ; T_int_E(I,j) = T_top(i+1,j)
@@ -2111,7 +2074,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         dgeo_x(I,j) = vgrid%g_Earth * (e(i+1,j,1)-e(i,j,1))
         seek_x_cor(I,j) = .false.
       endif
-    endif ; enddo ; enddo
+    endif ; enddo
 
     do k=1,nz
       do_more_k = .false.
@@ -2142,7 +2105,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     if (do_more_k) then
       if (CS%reset_intxpa_flattest) then
       ! There are still points where a correction is needed, so use flattest interface
-        do j=js,je ; do I=Isq,Ieq ; if (seek_x_cor(I,j)) then
+        do concurrent (j=js:je, I=Isq:Ieq) DO_LOCALITY(local(k))
+          if (seek_x_cor(I,j)) then
           ! choose top layer first
           T_int_W(I,j) = T_top(i,j) ; T_int_E(I,j) = T_top(i+1,j)
           S_int_W(I,j) = S_top(i,j) ; S_int_E(I,j) = S_top(i+1,j)
@@ -2164,10 +2128,11 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
             endif
           enddo
           seek_x_cor(I,j) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       else
         ! There are still points where a correction is needed, so use the top interface for lack of a better idea?
-        do j=js,je ; do I=Isq,Ieq ; if (seek_x_cor(I,j)) then
+        do concurrent (j=js:je, I=Isq:Ieq)
+          if (seek_x_cor(I,j)) then
           T_int_W(I,j) = T_top(i,j) ; T_int_E(I,j) = T_top(i+1,j)
           S_int_W(I,j) = S_top(i,j) ; S_int_E(I,j) = S_top(i+1,j)
           p_int_W(I,j) = -GxRho0*(e(i,j,1) - Z_0p(i,j))
@@ -2175,7 +2140,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
           intx_pa_nonlin(I,j) = intx_pa(I,j,1) - 0.5*(pa(i,j,1) + pa(i+1,j,1))
           dgeo_x(I,j) = vgrid%g_Earth * (e(i+1,j,1)-e(i,j,1))
           seek_x_cor(I,j) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       endif
     endif
 
@@ -2205,12 +2170,13 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     T_int_S(:,:) = 0.0 ; S_int_S(:,:) = 0.0 ; p_int_S(:,:) = 0.0
     T_int_N(:,:) = 0.0 ; S_int_N(:,:) = 0.0 ; p_int_N(:,:) = 0.0
     inty_pa_nonlin(:,:) = 0.0 ; dgeo_y(:,:) = 0.0 ; inty_pa_cor_ri(:,:) = 0.0
-    do J=Jsq,Jeq ; do i=is,ie
+    do concurrent (J=Jsq:Jeq, i=is:ie)
       seek_y_cor(i,J) = (mask2dCv(i,J) > 0.)
       delta_z_y(i,J)  = 0.0
-    enddo ; enddo
+    enddo
 
-    do J=Jsq,Jeq ; do i=is,ie ; if (seek_y_cor(i,J)) then
+    do concurrent (J=Jsq:Jeq, i=is:ie)
+      if (seek_y_cor(i,J)) then
       if ((e(i,j+1,2) <= e(i,j,1)) .and. (e(i,j,2) <= e(i,j+1,1))) then
         ! This is a typical case in the open ocean, so use the topmost interface.
         T_int_S(i,J) = T_top(i,j) ; T_int_N(i,J) = T_top(i,j+1)
@@ -2221,7 +2187,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
         dgeo_y(i,J) = vgrid%g_Earth * (e(i,j+1,1)-e(i,j,1))
         seek_y_cor(i,J) = .false.
       endif
-    endif ; enddo ; enddo
+    endif ; enddo
 
     do k=1,nz
       do_more_k = .false.
@@ -2251,7 +2217,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     if (do_more_k) then
       if (CS%reset_intxpa_flattest) then
         ! There are still points where a correction is needed, so use flattest interface.
-        do J=Jsq,Jeq ; do i=is,ie ; if (seek_y_cor(i,J)) then
+        do concurrent (J=Jsq:Jeq, i=is:ie) DO_LOCALITY(local(k))
+          if (seek_y_cor(i,J)) then
           ! choose top interface first
           T_int_S(i,J) = T_top(i,j) ; T_int_N(i,J) = T_top(i,j+1)
           S_int_S(i,J) = S_top(i,j) ; S_int_N(i,J) = S_top(i,j+1)
@@ -2273,10 +2240,11 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
             endif
           enddo
           seek_y_cor(i,J) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       else
         ! There are still points where a correction is needed, so use the top interface for lack of a better idea?
-        do J=Jsq,Jeq ; do i=is,ie ; if (seek_y_cor(i,J)) then
+        do concurrent (J=Jsq:Jeq, i=is:ie)
+          if (seek_y_cor(i,J)) then
           T_int_S(i,J) = T_top(i,j) ; T_int_N(i,J) = T_top(i,j+1)
           S_int_S(i,J) = S_top(i,j) ; S_int_N(i,J) = S_top(i,j+1)
           p_int_S(i,J) = -GxRho0*(e(i,j,1) - Z_0p(i,j))
@@ -2284,7 +2252,7 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
           inty_pa_nonlin(i,J) = inty_pa(i,J,1) - 0.5*(pa(i,j,1) + pa(i,j+1,1))
           dgeo_y(i,J) = vgrid%g_Earth * (e(i,j+1,1)-e(i,j,1))
           seek_y_cor(i,J) = .false.
-        endif ; enddo ; enddo
+        endif ; enddo
       endif
     endif
 
@@ -2311,30 +2279,24 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     enddo
 
     ! Correct intx_pa and inty_pa at each interface using vertically constant corrections.
-    do K=1,nz+1 ; do j=js,je ; do I=Isq,Ieq
+    do concurrent (K=1:nz+1, j=js:je, I=Isq:Ieq)
       intx_pa(I,j,K) = intx_pa(I,j,K) + intx_pa_cor_ri(I,j)
-    enddo ; enddo ; enddo
+    enddo
 
-    do K=1,nz+1 ; do J=Jsq,Jeq ; do i=is,ie
+    do concurrent (K=1:nz+1, J=Jsq:Jeq, i=is:ie)
       inty_pa(i,J,K) = inty_pa(i,J,K) + inty_pa_cor_ri(i,J)
-    enddo ; enddo ; enddo
+    enddo
 
     ! TODO temporarily move back to CPU
-    !$omp target update to(intx_pa, inty_pa)
   endif ! intx_pa and inty_pa have now been reset to reflect the properties of an unimpeded interface.
 
   ! NOTE: None of these `enter data` statements should be here.  They are only
   !   temporarily being used to set up the data regions below.
   ! Eventually, they should be set up *outside* of the function.
 
-  !$omp target enter data if(use_EOS) &
-  !$omp   map(to: tv_a, EOSdom2d)
 
   ! NOTE: e_sal condition could be sharpened, but this is close enough.
-  !$omp target enter data map(to: e_tidal_eq, e_tidal_sal, e_sal_and_tide) if (CS%tides)
-  !$omp target enter data map(to: e_sal) if (CS%calculate_SAL)
 
-  !$omp target data map(to: h)
 
   do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
     PFu(I,j,k) = (((pa(i,j,K)*h(i,j,k) + intz_dpa(i,j,k)) - &
@@ -2355,7 +2317,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
                   ((h(i,j,k) + h(i,j+1,k)) + h_neglect))
   enddo
 
-  !$omp end target data
 
   if (CS%tides_answer_date>20230630 .and. CS%bq_sal_tides) then
     ! Calculate SAL geopotential anomaly and add its gradient to pressure
@@ -2385,37 +2346,26 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
 
   if (CS%GFS_scale < 1.0) then
     ! Adjust the Montgomery potential to make this a reduced gravity model.
-    !$omp target data map(alloc: dM)
 
     if (use_EOS) then
-      !$omp target data map(alloc: rho_in_situ)
 
       if (use_p_atm) then
         call calculate_density(T_use(:,:,1), S_use(:,:,1), p_atm, rho_in_situ, &
                                tv_a%eqn_of_state, EOSdom2d)
       else
-        !$omp target data map(alloc: p0)
 
-        !$omp target
-        !$omp parallel loop collapse(2)
-        do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+        do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
           p0(i,j) = 0.
-        enddo ; enddo
-        !$omp end target
+        enddo
 
         call calculate_density(T_use(:,:,1), S_use(:,:,1), p0, rho_in_situ, &
                                tv_a%eqn_of_state, EOSdom2d)
-        !$omp end target data
       endif
 
-      !$omp target
-      !$omp parallel loop collapse(2)
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         dM(i,j) = (CS%GFS_scale - 1.0) * (G_Rho0 * rho_in_situ(i,j)) * (e(i,j,1) - Z_ref)
-      enddo ; enddo
-      !$omp end target
+      enddo
 
-      !$omp end target data
     else
       do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         dM(i,j) = (CS%GFS_scale - 1.0) * (G_Rho0 * Rlay(1)) * (e(i,j,1) - Z_ref)
@@ -2429,7 +2379,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
       PFv(i,J,k) = PFv(i,J,k) - (dM(i,j+1) - dM(i,j)) * IdyCv(i,J)
     enddo
 
-    !$omp end target data
   endif
 
   if (pbce_a%associated()) then
@@ -2437,14 +2386,8 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
                         rho_star_a, nkblock=nkblock)
   endif
 
-  !$omp target exit data if (use_EOS) &
-  !$omp   map(delete:tv_use, T_use, S_use, tv_a, tv_a%eqn_of_state, EOSdom2d)
 
-  !$omp target exit data map(delete: Z_0p) if (use_EOS)
 
-  !$omp target exit data &
-  !$omp   map(delete: pa, dpa) &
-  !$omp   map(delete: intx_pa, inty_pa, intx_dpa, inty_dpa, intz_dpa)
 
   if (eta_a%associated()) then
     ! eta is the sea surface height relative to a time-invariant geoid, for comparison with
@@ -2472,9 +2415,6 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
     endif
   endif
 
-  !$omp target exit data map(delete: e, T_t, T_b, S_t, S_b)
-  !$omp target exit data map(delete: e_tidal_eq, e_tidal_sal, e_sal_and_tide) if (CS%tides)
-  !$omp target exit data map(delete: e_sal) if (CS%calculate_SAL)
 
   if (CS%use_stanley_pgf) then
     ! Calculated diagnostics related to the Stanley parameterization
@@ -2484,17 +2424,17 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
       ! Find the pressure at the mid-point of each layer.
       H_to_RL2_T2 = vgrid%g_Earth*vgrid%H_to_RZ
       if (use_p_atm) then
-        do j=js,je ; do i=is,ie
+        do concurrent (j=js:je, i=is:ie)
           p_stanley(i,j,1) = 0.5*h(i,j,1) * H_to_RL2_T2 + p_atm(i,j)
-        enddo ; enddo
+        enddo
       else
-        do j=js,je ; do i=is,ie
+        do concurrent (j=js:je, i=is:ie)
           p_stanley(i,j,1) = 0.5*h(i,j,1) * H_to_RL2_T2
-        enddo ; enddo
+        enddo
       endif
-      do k=2,nz ; do j=js,je ; do i=is,ie
+      do k=2,nz ; do concurrent (j=js:je, i=is:ie)
         p_stanley(i,j,k) = p_stanley(i,j,k-1) + 0.5*(h(i,j,k-1) + h(i,j,k)) * H_to_RL2_T2
-      enddo ; enddo ; enddo
+      enddo ; enddo
     endif
     if (CS%do_rho_pgf_diag) then
       do k=1,nz ; do j=js,je
@@ -2514,57 +2454,57 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Domain, Z
   if (CS%do_e_tide_diag) then
     ! To be consistent with old runs, tidal forcing diagnostic also includes total SAL.
     ! New diagnostics are given for each individual field.
-    if (CS%tides_answer_date>20230630) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    if (CS%tides_answer_date>20230630) then ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       e_sal_and_tide(i,j) = e_sal(i,j) + e_tidal_eq(i,j) + e_tidal_sal(i,j)
-    enddo ; enddo ; endif
+    enddo ; endif
   endif
   if (CS%do_e_sal_diag) e_sal_diag(:,:) = e_sal(:,:)
 
   ! Diagnostics for tidal forcing and SAL horizontal gradients
   if (CS%calculate_SAL .and. ((AD_a%sal_u_a%associated() .or. AD_a%sal_v_a%associated()))) then
-    if (CS%tides) then ; do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    if (CS%tides) then ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
       e_sal(i,j) = e_sal(i,j) + e_tidal_sal(i,j)
-    enddo ; enddo ; endif
+    enddo ; endif
     if (CS%bq_sal_tides) then
       ! sal_u = ( e(i+1) - e(i) ) * g / dx
-      if (AD_a%sal_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+      if (AD_a%sal_u_a%associated()) then ; do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
         sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * vgrid%g_Earth * IdxCu(I,j)
-      enddo ; enddo ; enddo ; endif
-      if (AD_a%sal_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+      enddo ; endif
+      if (AD_a%sal_v_a%associated()) then ; do concurrent (k=1:nz, J=Jsq:Jeq, i=is:ie)
         sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * vgrid%g_Earth * IdyCv(i,J)
-      enddo ; enddo ; enddo ; endif
+      enddo ; endif
     else
       ! sal_u = ( e(i+1) - e(i) ) * g / dx * (rho(k) / rho0)
-      if (AD_a%sal_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+      if (AD_a%sal_u_a%associated()) then ; do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
         sal_u(I,j,k) = (e_sal(i+1,j) - e_sal(i,j)) * IdxCu(I,j) * I_Rho0 * &
           (2.0 * intx_dpa(I,j,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i+1,j,k)) + h_neglect) + GxRho_ref)
-      enddo ; enddo ; enddo ; endif
-      if (AD_a%sal_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+      enddo ; endif
+      if (AD_a%sal_v_a%associated()) then ; do concurrent (k=1:nz, J=Jsq:Jeq, i=is:ie)
         sal_v(i,J,k) = (e_sal(i,j+1) - e_sal(i,j)) * IdyCv(i,J) * I_Rho0 * &
           (2.0 * inty_dpa(i,J,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i,j+1,k)) + h_neglect) + GxRho_ref)
-      enddo ; enddo ; enddo ; endif
+      enddo ; endif
     endif
   endif
 
   if (CS%tides .and. ((AD_a%tides_u_a%associated() .or. AD_a%tides_v_a%associated()))) then
     if (CS%bq_sal_tides) then
       ! tides_u = ( e(i+1) - e(i) ) * g / dx
-      if (AD_a%tides_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+      if (AD_a%tides_u_a%associated()) then ; do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
         tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdxCu(I,j)
-      enddo ; enddo ; enddo ; endif
-      if (AD_a%tides_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+      enddo ; endif
+      if (AD_a%tides_v_a%associated()) then ; do concurrent (k=1:nz, J=Jsq:Jeq, i=is:ie)
         tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * vgrid%g_Earth * IdyCv(i,J)
-      enddo ; enddo ; enddo ; endif
+      enddo ; endif
     else
       ! tides_u = ( e(i+1) - e(i) ) * g / dx * (rho(k) / rho0)
-      if (AD_a%tides_u_a%associated()) then ; do k=1,nz ; do j=js,je ; do I=Isq,Ieq
+      if (AD_a%tides_u_a%associated()) then ; do concurrent (k=1:nz, j=js:je, I=Isq:Ieq)
         tides_u(I,j,k) = (e_tidal_eq(i+1,j) - e_tidal_eq(i,j)) * IdxCu(I,j) * I_Rho0 * &
           (2.0 * intx_dpa(I,j,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i+1,j,k)) + h_neglect) + GxRho_ref)
-      enddo ; enddo ; enddo ; endif
-      if (AD_a%tides_v_a%associated()) then ; do k=1,nz ; do J=Jsq,Jeq ; do i=is,ie
+      enddo ; endif
+      if (AD_a%tides_v_a%associated()) then ; do concurrent (k=1:nz, J=Jsq:Jeq, i=is:ie)
         tides_v(i,J,k) = (e_tidal_eq(i,j+1) - e_tidal_eq(i,j)) * IdyCv(i,J) * I_Rho0 * &
           (2.0 * inty_dpa(i,J,k) * vgrid%Z_to_H / ((h(i,j,k) + h(i,j+1,k)) + h_neglect) + GxRho_ref)
-      enddo ; enddo ; enddo ; endif
+      enddo ; endif
     endif
   endif
 

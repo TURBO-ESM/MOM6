@@ -3,6 +3,8 @@
 ! SPDX-License-Identifier: Apache-2.0
 !!SKILLS: 0.4.0
 
+#include <do_concurrent_compat.h>
+
 !> The equation of state using the Wright 1997 expressions with reduced range of data.
 module MOM_EOS_Wright_red
 
@@ -538,9 +540,9 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
     g_Earth = g_Earth * rho_scale
     rho_ref_mks = rho_ref / rho_scale ; I_Rho = rho_scale / rho_0
     if (Z_0p_a%associated()) then
-      do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
         z0pres(i,j) = Z_0p(i,j)
-      enddo ; enddo
+      enddo
     else
       z0pres(:,:) = 0.0
     endif
@@ -566,7 +568,8 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
     do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
 
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1) &
+        DO_LOCALITY(local(al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, rho_anom, rem))
       al0_2d(i,j) = a0 + (a1s*T(i,j) + a2s*S(i,j))
       p0_2d(i,j) = b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) )
       lambda_2d(i,j) = c0 + ( c4s*S(i,j) + T(i,j) * (c1s + (T(i,j)*(c2s + c3s*T(i,j)) + c5s*S(i,j))) )
@@ -587,9 +590,11 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
       dpa(i,j) = Pa_to_RL2_T2 * ((g_Earth*rho_anom)*dz - 2.0*eps*rem)
       if (intz_dpa_a%associated()) &
         intz_dpa(i,j) = Pa_to_RL2_T2 * (0.5*(g_Earth*rho_anom)*dz**2 - dz*((1.0+eps)*rem))
-    enddo ; enddo
+    enddo
 
-    if (intx_dpa_a%associated()) then ; do j=js,je ; do I=Isq,Ieq
+    if (intx_dpa_a%associated()) then ; do concurrent (j=js:je, I=Isq:Ieq) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -610,7 +615,8 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
       endif
 
       intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
-      do m=2,4
+      do concurrent (m=2:4) &
+          DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2))
         wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
         wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -631,9 +637,11 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
       enddo
       ! Use Boole's rule to integrate the values.
       intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
-    enddo ; enddo ; endif
+    enddo ; endif
 
-    if (inty_dpa_a%associated()) then ; do J=Jsq,Jeq ; do i=is,ie
+    if (inty_dpa_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=is:ie) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -654,7 +662,8 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
       endif
 
       intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
-      do m=2,4
+      do concurrent (m=2:4) &
+          DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2))
         wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
         wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -675,7 +684,7 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, e_a, rh
       enddo
       ! Use Boole's rule to integrate the values.
       inty_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
-    enddo ; enddo ; endif
+    enddo ; endif
   enddo
 
 end subroutine int_density_dz_wright_red
@@ -844,7 +853,8 @@ subroutine int_spec_vol_dp_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, s
     massWeight_bug = BTEST(MassWghtInterp, 3)   ! True if the 8 bit is set
 
     !  alpha(j) = (lambda + al0*(pressure(j) + p0)) / (pressure(j) + p0)
-    do j=jsh,jeh ; do i=ish,ieh
+    do concurrent (j=jsh:jeh, i=ish:ieh) &
+        DO_LOCALITY(local(al0, p0, lambda, dp, p_ave, I_pterm, eps, eps2, alpha_anom, rem))
       al0_2d(i,j) = al0_scale * ( a0 + (a1s*T(i,j) + a2s*S(i,j)) )
       p0_2d(i,j) = p0_scale * ( b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) ) )
       lambda_2d(i,j) = lam_scale * ( c0 + ( c4s*S(i,j) + T(i,j) * (c1s + (T(i,j)*(c2s + c3s*T(i,j)) + c5s*S(i,j))) ) )
@@ -860,9 +870,11 @@ subroutine int_spec_vol_dp_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, s
       dza(i,j) = alpha_anom*dp + 2.0*eps*rem
       if (intp_dza_a%associated()) &
         intp_dza(i,j) = 0.5*alpha_anom*dp**2 - dp*((1.0-eps)*rem)
-    enddo ; enddo
+    enddo
 
-    if (intx_dza_a%associated()) then ; do j=bxH0%idxS(2),bxH0%idxE(2) ; do I=Isq,Ieq
+    if (intx_dza_a%associated()) then ; do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dp, p_ave, I_pterm, eps, eps2, intp))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -886,7 +898,7 @@ subroutine int_spec_vol_dp_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, s
       endif
 
       intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
-      do m=2,4
+      do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dp, p_ave, I_pterm, eps, eps2))
         wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
         wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -907,9 +919,11 @@ subroutine int_spec_vol_dp_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, s
       ! Use Boole's rule to integrate the values.
       intx_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
                              12.0*intp(3))
-    enddo ; enddo ; endif
+    enddo ; endif
 
-    if (inty_dza_a%associated()) then ; do J=Jsq,Jeq ; do i=bxH0%idxS(1),bxH0%idxE(1)
+    if (inty_dza_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dp, p_ave, I_pterm, eps, eps2, intp))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation of
       ! T & S along the top and bottom integrals, akin to thickness weighting.
@@ -933,7 +947,7 @@ subroutine int_spec_vol_dp_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, s
       endif
 
       intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
-      do m=2,4
+      do concurrent (m=2:4) DO_LOCALITY(local(wt_L, wt_R, wtT_L, wtT_R, al0, p0, lambda, dp, p_ave, I_pterm, eps, eps2))
         wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
         wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
@@ -954,7 +968,7 @@ subroutine int_spec_vol_dp_wright_red(bxH0, bxQ0, kstart, kend, T_a, S_a, p_a, s
       ! Use Boole's rule to integrate the values.
       inty_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
                              12.0*intp(3))
-    enddo ; enddo ; endif
+    enddo ; endif
   enddo
 end subroutine int_spec_vol_dp_wright_red
 
