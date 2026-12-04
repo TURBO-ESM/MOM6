@@ -30,6 +30,13 @@ A scalar is `local` only if every read of it in an iteration follows an assignme
 iteration on every path (an assignment under an `if` counts only inside that `if`), it is not read
 after the loop before being reassigned (nor at the top of an enclosing loop's next iteration), and
 it is not a dummy argument; otherwise it is carried (or a reduction) and the loop stays serial.
+A local scratch array (declared in the subroutine with explicit shape; not a dummy, pointer, target,
+save, parameter or allocatable) is `local` to a loop, and exempt from the indexing rules, if every
+element read in an iteration was written earlier in that iteration on every path -- with constant
+subscripts, or the index of an inner serial loop with constant bounds a <= b, which covers a..b after
+its enddo -- and every read of it outside the loop lies in another loop, not containing this one,
+that likewise reads only what it wrote itself.  Any other subscript, a whole-array reference, or the
+array as a call actual disqualifies it (precedent `intz(5)` in the Boole's-rule integrals).
 An `exit` counts only against the loop it leaves.  A call to a `pure`/`elemental` subroutine of
 the same file is analysed through its dummies' intents (`in` reads, `out` writes, `inout` both,
 an undeclared intent as `inout`); any other call is SEQUENTIAL."""
@@ -296,7 +303,204 @@ def exits_here(body):
     return out
 
 
-def analyse(nest_vars, body, declared_arrays, tab):
+def norm(x):
+    return re.sub(r'\s', '', x).lower()
+
+
+def array_covered(arr, stmts):
+    """True if, in one pass through `stmts`, every element of the scratch array `arr` that is read
+    was written earlier in that pass on every path.  A write counts only with constant subscripts
+    or subscripts that are the index of an enclosing serial loop with constant bounds a <= b (after
+    that loop's enddo it covers every value a..b); block structure as in flow_reads.  Any other
+    read subscript, a whole-array reference, or `arr` as a call actual returns False."""
+    stack = [{'kind': 'base', 'cur': set(), 'br': [], 'else': False, 'dead': False, 'var': None}]
+    ok = [True]
+
+    def cvars():
+        return {f['var'][0]: f['var'] for f in stack if f.get('var')}
+
+    def key_ok(args, vs):
+        return all(re.fullmatch(r'[+-]?\d+', a) or a in vs for a in args)
+
+    def defined(key):
+        if any(key in f['cur'] for f in stack):
+            return True
+        vs = cvars()
+        loopy = [n for n, a in enumerate(key) if a in vs]
+        if not loopy:
+            return False
+        combos = [[]]
+        for a in key:
+            if a in vs:
+                combos = [c + [str(x)] for c in combos for x in range(vs[a][1], vs[a][2] + 1)]
+            else:
+                combos = [c + [a] for c in combos]
+        return all(any(tuple(c) in f['cur'] for f in stack) for c in combos)
+
+    def read(text):
+        arrs, bare = refs(text)
+        if arr in {b.lower() for b in bare}:
+            ok[0] = False
+        vs = cvars()
+        for name, args in arrs:
+            if name.lower() != arr:
+                continue
+            key = tuple(norm(a) for a in args)
+            if not key_ok(key, vs) or not defined(key):
+                ok[0] = False
+
+    def push(kind, var=None):
+        stack.append({'kind': kind, 'cur': set(), 'br': [], 'else': False, 'dead': False, 'var': var})
+
+    def branch(is_else):
+        if len(stack) > 1:
+            f = stack[-1]
+            f['br'].append((f['cur'], f['dead']))
+            f['cur'], f['dead'] = set(), False
+            f['else'] = f['else'] or is_else
+
+    def close():
+        if len(stack) > 1:
+            f = stack.pop()
+            live = [c for c, d in f['br'] + [(f['cur'], f['dead'])] if not d]
+            if f['kind'] == 'branch' and f['else'] and live:
+                stack[-1]['cur'] |= set.intersection(*live)
+            elif f['kind'] == 'do' and f['var'] and not f['dead']:
+                v, a, b = f['var']
+                for key in f['cur']:
+                    if v in key:
+                        for x in range(a, b + 1):
+                            stack[-1]['cur'].add(tuple(str(x) if y == v else y for y in key))
+                    else:
+                        stack[-1]['cur'].add(key)
+
+    def one(st, cond):
+        low = st.lower()
+        si = split_if(st)
+        if si and si[0] == 'block':
+            read(si[1])
+            push('branch')
+            return
+        if si:
+            read(si[1])
+            one(si[2], True)
+            return
+        if re.fullmatch(r'(cycle|exit|return)\b.*', low) and not cond:
+            stack[-1]['dead'] = True
+        elif re.match(r'else\s*if\b', low):
+            branch(False)
+            read(st[st.index('(') + 1:st.rindex(')')] if '(' in st else '')
+        elif re.match(r'else\b', low):
+            branch(True)
+        elif re.match(r'(end\s*if|end\s*select|enddo|end\s*do)\b', low):
+            close()
+        elif re.match(r'select\s+case\b', low):
+            read(st[st.index('('):])
+            push('branch')
+            stack[-1]['first'] = True
+        elif re.match(r'case\b', low):
+            if stack[-1].pop('first', False):
+                stack[-1]['cur'], stack[-1]['dead'] = set(), False
+                stack[-1]['else'] = bool(re.match(r'case\s+default\b', low))
+            else:
+                branch(bool(re.match(r'case\s+default\b', low)))
+        elif re.match(r'do\b', low):
+            h = header(st)
+            if h and h[0] == 'serial':
+                read(h[2])
+                m = re.match(r'do\s+(\w+)\s*=\s*(.*)$', st, re.I)
+                parts = [x.strip() for x in split_args(m.group(2))]
+                var = None
+                if len(parts) == 2 and all(re.fullmatch(r'[+-]?\d+', x) for x in parts) and \
+                        int(parts[0]) <= int(parts[1]):
+                    var = (m.group(1).lower(), int(parts[0]), int(parts[1]))
+                push('do', var)
+            elif h and h[0] == 'concurrent':
+                p = st.index('(')
+                d, q = 1, p + 1
+                while q < len(st) and d:
+                    d += {'(': 1, ')': -1}.get(st[q], 0)
+                    q += 1
+                specs = [x for x in split_args(st[p + 1:q - 1]) if '=' in x]
+                read(' '.join(x.split('=', 1)[1] for x in specs))
+                var = None
+                if len(specs) == 1 and len(split_args(st[p + 1:q - 1])) == 1:
+                    n0, rng = specs[0].split('=', 1)
+                    lo_hi = [x.strip() for x in rng.split(':')]
+                    if len(lo_hi) == 2 and all(re.fullmatch(r'[+-]?\d+', x) for x in lo_hi) and \
+                            int(lo_hi[0]) <= int(lo_hi[1]):
+                        var = (n0.strip().lower(), int(lo_hi[0]), int(lo_hi[1]))
+                push('do', var)
+            else:
+                read(st[2:])
+                push('do')
+        elif re.match(r'call\b', low):
+            if re.search(r'(?<![%\w])' + re.escape(arr) + r'\b', low):
+                ok[0] = False
+        else:
+            m = re.match(ASSIGN, st)
+            if m and not m.group(1) and not re.match(r'(if|else|elseif|end|endif|cycle)\b', m.group(2).lower()):
+                read(m.group(5) + ' ' + (m.group(4) or ''))
+                if m.group(2).lower() == arr:
+                    if m.group(4) is None:
+                        ok[0] = False
+                    else:
+                        key = tuple(norm(a) for a in split_args(m.group(4)))
+                        if key_ok(key, cvars()) and not cond:
+                            stack[-1]['cur'].add(key)
+            else:
+                read(st)
+
+    for _, st in stmts:
+        one(st, False)
+    return ok[0]
+
+
+def scratch_reads(sts, cand):
+    """{array: [(statement index, innermost enclosing loop span or None)]} for every statement that
+    reads a candidate local array (declarations and the subroutine statement excluded)."""
+    spans = []
+    for t, (_, st) in enumerate(sts):
+        if re.match(r'do\b', st, re.I):
+            spans.append((t, loop_end(sts, t)))
+    out = {a: [] for a in cand}
+    for t, (_, st) in enumerate(sts):
+        if '::' in st or re.match(r'(.*\s)?(subroutine|function)\s', st, re.I) or \
+                re.match(r'end\s+(subroutine|function)\b', st, re.I):
+            continue
+        m = re.match(ASSIGN, st)
+        text = st
+        if m and not re.match(r'(if|else|elseif|end|endif|cycle)\b', m.group(2).lower()):
+            text = (m.group(1) or '') + ' ' + m.group(5) + ' ' + (m.group(4) or '')
+        arrs, bare = refs(text)
+        names = {n.lower() for n, _ in arrs} | {x.lower() for x in bare}
+        for a in cand:
+            if a in names:
+                inner = [(s0, e0) for s0, e0 in spans if s0 < t < e0]
+                out[a].append((t, max(inner) if inner else None))
+    return out
+
+
+def scratch_for(sts, reads, s0, e0):
+    """Candidate arrays that may be `local` to the loop sts[s0..e0]: every read of one outside that
+    loop lies in a loop that does not contain it and that reads only what it wrote itself
+    (array_covered), so no value written in the loop is read after it, nor one written before it
+    inside it (the caller also checks array_covered on the loop's own body)."""
+    out = set()
+    for a, rs in reads.items():
+        good = True
+        for t, sp in rs:
+            if s0 < t < e0:
+                continue
+            if sp is None or (sp[0] <= s0 and e0 <= sp[1]) or not array_covered(a, sts[sp[0]:sp[1] + 1]):
+                good = False
+                break
+        if good:
+            out.add(a)
+    return out
+
+
+def analyse(nest_vars, body, declared_arrays, tab, scratch=frozenset()):
     lv = [v.lower() for v in nest_vars]
     alias = {}        # scalar -> loop var it is an affine shift of (k = kstart + kk - 1)
     scalars_set, reasons = [], []
@@ -369,6 +573,10 @@ def analyse(nest_vars, body, declared_arrays, tab):
         for name, args in arr:
             if name.lower() in declared_arrays or '%' in name:
                 reads.setdefault(name.lower(), set()).add(tuple(a.lower() for a in args))
+    exempt = [a for a in sorted(scratch) if (a in writes or a in reads) and array_covered(a, body)]
+    for a in exempt:
+        writes.pop(a, None)
+        reads.pop(a, None)
     unassigned = flow_reads(body, tab, declared_arrays)
     carried = [s for s in scalars_set if s in unassigned and s not in alias]
     if carried:
@@ -394,7 +602,7 @@ def analyse(nest_vars, body, declared_arrays, tab):
                     reasons.append('%s written at %s but read at %s' % (a, t, r))
     if reasons:
         return 'SEQUENTIAL', reasons, []
-    local = [s for s in scalars_set if s not in lv]
+    local = [s for s in scalars_set if s not in lv] + exempt
     if reduction:
         return 'REDUCTION', ['accumulates %s over %s' % (', '.join(reduction), lv[0]),
                              'local: ' + (', '.join(local) or '-')], local
@@ -437,7 +645,7 @@ def loop_end(sts, t):
     raise ValueError('unclosed loop at statement %d' % t)
 
 
-def level(var, step, body, tab, declared):
+def level(var, step, body, tab, declared, scratch=frozenset()):
     """Can the serial loop over `var` become `do concurrent` with `body` (inner loops included)
     unchanged?  Every array the body writes must take `var` as a bare subscript at one fixed
     position in every reference to it, so distinct iterations touch disjoint elements."""
@@ -522,9 +730,10 @@ def level(var, step, body, tab, declared):
     carried = [x for x in dict.fromkeys(scalars_set + [x for _, x in inner]) if x in unassigned and x != v]
     if carried:
         reasons.append('scalar read before assignment (carried): ' + ', '.join(carried))
+    exempt = [a for a in sorted(scratch) if a in written and array_covered(a, body)]
     pos = {}
     for a, t in allrefs:
-        if a not in written:
+        if a not in written or a in exempt:
             continue
         at = [p for p, x in enumerate(t) if x == v]
         other = [p for p, x in enumerate(t) if x != v and re.search(r'\b%s\b' % v, x)]
@@ -534,7 +743,7 @@ def level(var, step, body, tab, declared):
             reasons.append('%s%s takes %s at another position' % (a, t, v))
     for a in sorted(written & bare_names):
         reasons.append('whole-array reference to written %s' % a)
-    return list(dict.fromkeys(reasons)), [x for x in scalars_set if x != v and x not in scoped], inner
+    return list(dict.fromkeys(reasons)), [x for x in scalars_set if x != v and x not in scoped] + exempt, inner
 
 
 def h_var(st):
@@ -590,6 +799,19 @@ def main():
         sts = statements(sub)
         hd = re.match(r'.*?subroutine\s+\w+\s*\((.*)\)', sts[0][1], re.I)
         dummies = {a.strip().lower() for a in split_args(hd.group(1))} if hd else set()
+        cand = set()
+        for _, st in sts:
+            if '::' not in st:
+                continue
+            attrs = st.split('::')[0].lower()
+            if not re.match(r'\s*(real|integer|logical)\b', attrs) or \
+                    re.search(r'\b(pointer|target|save|parameter|intent|allocatable)\b', attrs):
+                continue
+            for n in split_args(st.split('::', 1)[1]):
+                nm = n.split('(')[0].split('=')[0].strip().lower()
+                if nm and nm not in dummies and ('dimension' in attrs or '(' in n.split('=')[0]):
+                    cand.add(nm)
+        reads_of = scratch_reads(sts, cand)
         covered, serial_idx = set(), set()
         k = 0
         while k < len(sts):
@@ -612,7 +834,7 @@ def main():
                 b += 1
             body = sts[j:b - len(nest)] if all(re.match(r'(enddo|end do)', sts[x][1], re.I)
                                                for x in range(b - len(nest), b)) else sts[j:b - 1]
-            kind, why, local = analyse(nest, body, declared, tab)
+            kind, why, local = analyse(nest, body, declared, tab, scratch_for(sts, reads_of, k, b - 1))
             if kind != 'SEQUENTIAL':
                 live = live_after(sts, k, b - 1, local, dummies, tab, declared)
                 if live:
@@ -639,7 +861,8 @@ def main():
             if t in covered or not h or h[0] != 'serial':
                 continue
             end = loop_end(sts, t)
-            why, local, inner = level(h[1][0], h[3], sts[t + 1:end], tab, declared)
+            why, local, inner = level(h[1][0], h[3], sts[t + 1:end], tab, declared,
+                                     scratch_for(sts, reads_of, t, end))
             if not why:
                 live = live_after(sts, t, end, local + [x for _, x in inner], dummies, tab, declared)
                 if live:

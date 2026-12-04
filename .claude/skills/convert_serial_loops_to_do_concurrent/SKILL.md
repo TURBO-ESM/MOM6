@@ -42,6 +42,15 @@ be **live after the loop**: read after it before a definite reassignment, at the
 enclosing loop's next iteration, or a dummy argument. A running maximum, an OR flag (`do_any`)
 or a scalar sum is carried or a reduction, never `local`.
 
+**Scratch arrays.** A local array (explicit shape; not a dummy, pointer, target, `save`,
+`parameter` or allocatable) used as per-iteration scratch, such as `intz(5)` in the Boole's-rule
+integrals, is `local` to a loop and exempt from the indexing rules when every element read in an
+iteration was written earlier in that iteration on every path (constant subscripts, or the index of
+an inner serial loop with constant bounds `a <= b`, which covers `a..b` after its `enddo`), and every
+read of it outside the loop lies in another loop, not containing this one, that likewise reads only
+what it wrote itself. Any other subscript, a whole-array reference or a call actual disqualifies it.
+It goes in `DO_LOCALITY(local(...))` with the scalars.
+
 **Calls and `exit`.** A call to a `pure`/`elemental` subroutine of the same file is analysed
 through its dummies' intents: `in` actuals are reads, `out` actuals writes, `inout` both (an
 undeclared intent counts as `inout`); a whole-array actual written is a whole-array write. Any
