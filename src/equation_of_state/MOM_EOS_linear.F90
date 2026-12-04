@@ -278,12 +278,14 @@ end subroutine set_params_linear
 !>   This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, dRho_dS, &
-                                 dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                 MassWghtInterp, Z_0p_a)
+subroutine int_density_dz_linear(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, &
+                                 dRho_dS, dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
+                                 dz_neglect, MassWghtInterp, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
-                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0      !< The u-point box of the whole column,
+                                                 !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0      !< The v-point box of the whole column,
+                                                 !! [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface   !< h-points on both sides of the u and v faces,
                                                 !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
@@ -343,7 +345,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
   logical :: do_massWeight ! Indicates whether to do mass weighting.
   logical :: top_massWeight ! Indicates whether to do mass weighting the sea surface
   real, parameter :: C1_6 = 1.0/6.0, C1_90 = 1.0/90.0  ! Rational constants [nondim].
-  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, i, j, m
+  integer :: i, j, m
   real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
   real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> ppt]
   real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
@@ -382,10 +384,6 @@ subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
 
     ! These array bounds work for the indexing convention of the input arrays, but
     ! on the computational domain defined for the output arrays.
-    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
-    Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    is = bxH0%idxS(1) ; ie = bxH0%idxE(1)
-    js = bxH0%idxS(2) ; je = bxH0%idxE(2)
 
     GxRho = G_e * rho_0
 
@@ -410,7 +408,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
         intz_dpa(i,j) = 0.5 * G_e * (rho_anom - C1_6 * dRho_dp * (GxRho * dz)) * dz**2
     enddo
 
-    if (intx_dpa_a%associated()) then ; do concurrent (j=js:je, I=Isq:Ieq) &
+    if (intx_dpa_a%associated()) then ; do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
         DO_LOCALITY(local(hWght, dzL, dzR, p_ave, raL, raR, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L)) &
         DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz, m))
       ! hWght is the distance measure by which the cell is violation of
@@ -459,7 +457,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
       endif
     enddo ; endif
 
-    if (inty_dpa_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=is:ie) &
+    if (inty_dpa_a%associated()) then ; do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
         DO_LOCALITY(local(hWght, dzL, dzR, p_ave, raL, raR, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L)) &
         DO_LOCALITY(local(wt_R, wtT_L, wtT_R, dz, rho_anom, intz, m))
       ! hWght is the distance measure by which the cell is violation of

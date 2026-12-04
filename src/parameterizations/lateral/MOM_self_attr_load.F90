@@ -100,10 +100,8 @@ contains
 !! The input field can be either SSH [Z ~> m] or total bottom pressure [R L2 T-2 ~> Pa].  If total bottom pressure is
 !! used, bottom pressure anomaly is first calculated by subtracting a reference bottom pressure from an input file.
 !! The output field is expressed as geopotential height anomaly, and therefore has the unit of [Z ~> m].
-subroutine calc_SAL(bxH0, bxQ0, bxHface, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scale)
+subroutine calc_SAL(bxH0, bxHface, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scale)
   type(Box_t),         intent(in)    :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
-                                             !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)    :: bxHface !< h-points on both sides of the u and v faces,
                                                 !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),   intent(in)    :: eta_a     !< The sea surface height anomaly from
@@ -125,7 +123,6 @@ subroutine calc_SAL(bxH0, bxQ0, bxHface, eta_a, eta_sal_a, sal_opts, CS, Domain,
   real, dimension(:,:), contiguous, pointer :: eta ! eta_a viewed as an array [Z ~> m] or [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: eta_sal ! eta_sal_a viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: pbot_ref ! sal_opts%pbot_ref viewed as an array [R L2 T-2 ~> Pa]
-  integer :: Isq, Ieq, Jsq, Jeq
   integer :: i, j
 
   call cpu_clock_begin(id_clock_SAL)
@@ -134,7 +131,6 @@ subroutine calc_SAL(bxH0, bxQ0, bxHface, eta_a, eta_sal_a, sal_opts, CS, Domain,
   call bpa_a%allocView(bpa, lb=[eta_a%lb(1),eta_a%lb(2)], ub=[eta_a%ub(1),eta_a%ub(2)])
   nullify(pbot_ref)
   if (sal_opts%pbot_ref%associated()) call sal_opts%pbot_ref%view(pbot_ref)
-  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
   if (sal_opts%use_bpa) then ; do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), &
                                               i=bxHface%idxS(1):bxHface%idxE(1))

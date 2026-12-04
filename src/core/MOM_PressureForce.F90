@@ -104,25 +104,34 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
                        rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a ! Copies of the arrays passed to PressureForce_TR
   type(Box_t) :: bxH0  ! The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t) :: bxU0  ! The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t) :: bxV0  ! The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   type(Box_t) :: bxHface ! h-points on both sides of the u and v faces, [IscB:IecB+1, JscB:JecB+1, 1:nz]
   type(Box_t) :: bxHintI ! Interior interfaces, [isc:iec, jsc:jec, 2:nz]
   type(Box_t) :: bxHbuf  ! h-points beside the faces in the mixed and buffer layers,
                          ! [IscB:IecB+1, JscB:JecB+1, 1:nk_rho_varies]
   type(Box_t) :: bxHisop ! h-points beside the faces in the interior layers,
                          ! [IscB:IecB+1, JscB:JecB+1, nk_rho_varies+1:nz]
+  type(Box_t) :: bxUintf ! u-points at every interface, [IscB:IecB, jsc:jec, 1:nz+1]
+  type(Box_t) :: bxVintf ! v-points at every interface, [isc:iec, JscB:JecB, 1:nz+1]
 
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
+  call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[G%isc,G%jsc,1], idxE=[G%iec,G%jec,GV%ke])
   call bxQ0%set(idxS=[G%IscB,G%JscB,1], idxE=[G%IecB,G%JecB,GV%ke])
+  call bxU0%set(idxS=[G%IscB,G%jsc,1], idxE=[G%IecB,G%jec,GV%ke])
+  call bxV0%set(idxS=[G%isc,G%JscB,1], idxE=[G%iec,G%JecB,GV%ke])
   bxHface = bxQ0%growBy(lo=[0,0,0], hi=[1,1,0])
   bxHintI = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
   bxHbuf = bxQ0%growBy(lo=[0,0,0], hi=[1,1,GV%nk_rho_varies-GV%ke])
   bxHisop = bxQ0%growBy(lo=[0,0,-GV%nk_rho_varies], hi=[1,1,0])
+  bxUintf = bxU0%growBy(lo=[0,0,0], hi=[0,0,1])
+  bxVintf = bxV0%growBy(lo=[0,0,0], hi=[0,0,1])
   if (CS%Analytic_FV_PGF) then
     call PressureForce_FV_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS%PressureForce_FV, ALE_CSp, e_sal, e_tidal_eq, &
                               e_tidal_sal, e_sal_and_tide, T_t, T_b, S_t, S_b)
   else
-    call PressureForce_Mont_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS%PressureForce_Mont, e_sal, e_tidal_eq, &
+    call PressureForce_Mont_pre(bxH0, bxHface, h, tv, G, GV, US, CS%PressureForce_Mont, e_sal, e_tidal_eq, &
                                 e_tidal_sal)
   endif
 
@@ -148,12 +157,13 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   call T_b_a%alloc(lb=LBOUND(T_b), ub=UBOUND(T_b), source=T_b)
   call S_t_a%alloc(lb=LBOUND(S_t), ub=UBOUND(S_t), source=S_t)
   call S_b_a%alloc(lb=LBOUND(S_b), ub=UBOUND(S_b), source=S_b)
-  call PressureForce_TR(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, &
-                        ALE_CSp, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, &
-                        MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                        pbce_a, eta_a)
+  call PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxUintf, bxVintf, h_a, tv_a, PFu_a, &
+                        PFv_a, G, GV, US, CS, ALE_CSp, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
+                        e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, &
+                        rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   call bxH0%free() ; call bxQ0%free() ; call bxHface%free() ; call bxHintI%free()
-  call bxHbuf%free() ; call bxHisop%free()
+  call bxHbuf%free() ; call bxHisop%free() ; call bxU0%free() ; call bxV0%free()
+  call bxUintf%free() ; call bxVintf%free()
   call tv_a%free()
   if (associated(ADp)) call AD_a%copy_back(ADp)
   if (present(pbce)) call pbce_a%copy2F(pbce)
@@ -191,13 +201,17 @@ end subroutine PressureForce
 
 !> The implementation of PressureForce (the root of its call tree): calls the finite volume or
 !! Montgomery potential form of the pressure force, in its Boussinesq or non-Boussinesq version.
-subroutine PressureForce_TR(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, G, GV, US, CS, &
-                            ALE_CSp, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
-                            e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, &
-                            T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+subroutine PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxUintf, bxVintf, h_a, tv_a, &
+                            PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
+                            e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, &
+                            rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),             intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),             intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),             intent(in)  :: bxU0 !< The u-point box of the whole column,
+                                               !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),             intent(in)  :: bxV0 !< The v-point box of the whole column,
+                                               !! [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),             intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(Box_t),             intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
@@ -205,6 +219,8 @@ subroutine PressureForce_TR(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, 
                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
   type(Box_t),             intent(in)  :: bxHisop !< h-points beside the faces in the interior layers,
                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
+  type(Box_t),             intent(in)  :: bxUintf !< u-points at every interface, [Isq:Ieq, js:je, ks:ke+1]
+  type(Box_t),             intent(in)  :: bxVintf !< v-points at every interface, [is:ie, Jsq:Jeq, ks:ke+1]
   type(ocean_grid_type),   intent(in)  :: G    !< The ocean's grid structure
   type(verticalGrid_type), intent(in)  :: GV   !< The ocean's vertical grid structure
   type(unit_scale_type),   intent(in)  :: US   !< A dimensional unit scaling type
@@ -264,36 +280,36 @@ subroutine PressureForce_TR(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, 
 
   if (CS%Analytic_FV_PGF) then
     if (GV%Boussinesq) then
-      call PressureForce_FV_Bouss(bxH0, bxQ0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, G%Domain, G%Z_ref, &
-                                  G%Domain%symmetric, G%HI%turns, US%RL2_T2_to_Pa, US%R_to_kg_m3, US%Z_to_m, Gcore, &
-                                  CS%PressureForce_FV%PF_vgrid_consts_CS, CS%PressureForce_FV%PF_FV_opts_CS, sal_opts, &
-                                  CS%PressureForce_FV%SAL_CSp, associated(ALE_CSp), AD_a, p_atm_a, e_sal_a, &
-                                  e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, &
-                                  p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, &
-                                  eta_a)
+      call PressureForce_FV_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, bxUintf, bxVintf, h_a, tv_a, &
+                                  PFu_a, PFv_a, G%Domain, G%Z_ref, G%Domain%symmetric, G%HI%turns, US%RL2_T2_to_Pa, &
+                                  US%R_to_kg_m3, US%Z_to_m, Gcore, CS%PressureForce_FV%PF_vgrid_consts_CS, &
+                                  CS%PressureForce_FV%PF_FV_opts_CS, sal_opts, CS%PressureForce_FV%SAL_CSp, &
+                                  associated(ALE_CSp), AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
+                                  e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, &
+                                  rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
     else
       if (CS%PressureForce_FV%PF_FV_opts_CS%tides) then
         if (.not.((CS%PressureForce_FV%PF_FV_opts_CS%tides_answer_date>20230630) .or. &
                   (.not.GV%semi_Boussinesq))) &
           now = tidal_forcing_time(CS%PressureForce_FV%Time, US, CS%PressureForce_FV%tides_CSp)
       endif
-      call PressureForce_FV_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
-                                     G%Domain, G%Z_ref, G%Domain%symmetric, G%HI%turns, US%L_T_to_m_s, &
-                                     US%RL2_T2_to_Pa, US%Z_to_m, CS%PressureForce_FV%PF_vgrid_consts_CS, &
-                                     CS%PressureForce_FV%PF_FV_opts_CS, sal_opts, CS%PressureForce_FV%SAL_CSp, &
-                                     tide_opts, now, associated(ALE_CSp), AD_a, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, &
-                                     e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, &
-                                     S_b_a, pbce_a, eta_a)
+      call PressureForce_FV_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxUintf, bxVintf, h_a, &
+                                     tv_a, PFu_a, PFv_a, Gcore, G%Domain, G%Z_ref, G%Domain%symmetric, G%HI%turns, &
+                                     US%L_T_to_m_s, US%RL2_T2_to_Pa, US%Z_to_m, &
+                                     CS%PressureForce_FV%PF_vgrid_consts_CS, CS%PressureForce_FV%PF_FV_opts_CS, &
+                                     sal_opts, CS%PressureForce_FV%SAL_CSp, tide_opts, now, associated(ALE_CSp), AD_a, &
+                                     p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
+                                     MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
     endif
   else
     if (GV%Boussinesq) then
-      call PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+      call PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
                                     CS%PressureForce_Mont%PF_vgrid_consts_CS, CS%PressureForce_Mont%PF_Mont_opts_CS, &
                                     CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, e_sal_a, &
                                     e_tidal_eq_a, e_tidal_sal_a, pbce_a, eta_a)
     else
-      call PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
-                                       CS%PressureForce_Mont%PF_vgrid_consts_CS, G%Domain, US%Z_to_m, &
+      call PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, &
+                                       PFv_a, Gcore, CS%PressureForce_Mont%PF_vgrid_consts_CS, G%Domain, US%Z_to_m, &
                                        CS%PressureForce_Mont%PF_Mont_opts_CS, sal_opts, CS%PressureForce_Mont%SAL_CSp, &
                                        CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, e_sal_a, &
                                        e_tidal_eq_a, e_tidal_sal_a, pbce_a, eta_a)

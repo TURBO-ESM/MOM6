@@ -427,12 +427,14 @@ end subroutine EoS_fit_range_buggy_Wright
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+subroutine int_density_dz_wright(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
                                  intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale, &
                                  pres_scale, temp_scale, saln_scale, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0     !< The B-grid-index box of the whole column,
-                                                !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0     !< The u-point box of the whole column,
+                                                !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0     !< The v-point box of the whole column,
+                                                !! [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface  !< h-points on both sides of the u and v faces,
                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
@@ -520,7 +522,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
   logical :: top_massWeight ! Indicates whether to do mass weighting the sea surface
   real, parameter :: C1_3 = 1.0/3.0, C1_7 = 1.0/7.0    ! Rational constants [nondim]
   real, parameter :: C1_9 = 1.0/9.0, C1_90 = 1.0/90.0  ! Rational constants [nondim]
-  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, i, j, m
+  integer :: i, j, m
   real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
   real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> PSU]
   real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
@@ -559,10 +561,6 @@ subroutine int_density_dz_wright(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
 
     ! These array bounds work for the indexing convention of the input arrays, but
     ! on the computational domain defined for the output arrays.
-    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
-    Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
-    is = bxH0%idxS(1) ; ie = bxH0%idxE(1)
-    js = bxH0%idxS(2) ; je = bxH0%idxE(2)
 
     GxRho = pres_scale * G_e * rho_0 ; g_Earth = pres_scale * G_e
     Pa_to_RL2_T2 = 1.0 / pres_scale
@@ -624,7 +622,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
     enddo
 
     if (intx_dpa_a%associated()) then
-      do concurrent (j=js:je, I=Isq:Ieq) &
+      do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
           DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
           DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz, m))
         ! hWght is the distance measure by which the cell is violation of
@@ -672,7 +670,7 @@ subroutine int_density_dz_wright(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rh
     endif
 
     if (inty_dpa_a%associated()) then
-      do concurrent (J=Jsq:Jeq, i=is:ie) &
+      do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
           DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
           DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz, m))
         ! hWght is the distance measure by which the cell is violation of
@@ -727,12 +725,16 @@ end subroutine int_density_dz_wright
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_spec_vol_dp_wright(bxH0, bxQ0, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, intx_dza_a, &
+subroutine int_spec_vol_dp_wright(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, intx_dza_a, &
                                   inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, SV_scale, &
                                   pres_scale, temp_scale, saln_scale)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0      !< The u-point box of the whole column,
+                                                 !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0      !< The v-point box of the whole column,
+                                                 !! [isc:iec, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> PSU].
@@ -902,7 +904,7 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, T_a, S_a, p_a, spv_ref, dza_a, int
         intp_dza(i,j) = 0.5*alpha_anom*dp**2 - dp*(1.0-eps)*rem
     enddo
 
-    if (intx_dza_a%associated()) then ; do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) &
+    if (intx_dza_a%associated()) then ; do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
         DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
         DO_LOCALITY(local(lambda, dp, p_ave, eps, eps2, intp, m))
       ! hWght is the distance measure by which the cell is violation of
@@ -950,7 +952,7 @@ subroutine int_spec_vol_dp_wright(bxH0, bxQ0, T_a, S_a, p_a, spv_ref, dza_a, int
                              12.0*intp(3))
     enddo ; endif
 
-    if (inty_dza_a%associated()) then ; do concurrent (J=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) &
+    if (inty_dza_a%associated()) then ; do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
         DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
         DO_LOCALITY(local(lambda, dp, p_ave, eps, eps2, intp, m))
       ! hWght is the distance measure by which the cell is violation of

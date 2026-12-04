@@ -149,6 +149,8 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
+  type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
+  type(Box_t) :: bxV0  ! The v-point box of the single layer, [isc:iec, JscB:JecB, 1:1]
   type(Box_t) :: bxHface ! h-points on both sides of the u and v faces, [IscB:IecB+1, JscB:JecB+1, 1:1]
   real    :: dz_neglect_val ! dz_neglect, or 0 if it is absent [Z ~> m]
   integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
@@ -170,6 +172,9 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
   call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,1])
+  call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
+  call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,1])
+  call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,1])
   bxHface = bxQ0%growBy(lo=[0,0,0], hi=[1,1,0])
   call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
   call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
@@ -185,8 +190,8 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   if (present(SSH)) call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
   if (present(Z_0p)) call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
 
-  call int_density_dz_TR(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, intx_dpa_a, &
-                         inty_dpa_a, bathyT_a, SSH_a, dz_neglect_val, MassWghtInterp_val, Z_0p_a, &
+  call int_density_dz_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+                         intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect_val, MassWghtInterp_val, Z_0p_a, &
                          MassWghtInterpVanOnly_val, h_nv_val)
 
   call dpa_a%view(view3d) ; dpa(:,:) = view3d(:,:,1)
@@ -196,16 +201,18 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   call T_a%free() ; call S_a%free() ; call e_a%free() ; call dpa_a%free()
   call intz_dpa_a%free() ; call intx_dpa_a%free() ; call inty_dpa_a%free()
   call bathyT_a%free() ; call SSH_a%free() ; call Z_0p_a%free()
-  call bxH0%free() ; call bxQ0%free() ; call bxHface%free()
+  call bxH0%free() ; call bxQ0%free() ; call bxHface%free() ; call bxU0%free() ; call bxV0%free()
 
 end subroutine int_density_dz
 
 !> The implementation of int_density_dz, for layers kstart to kend of array containers.
-subroutine int_density_dz_TR(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
-                             intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
+subroutine int_density_dz_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                             intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
                              MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                               !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
@@ -247,8 +254,9 @@ subroutine int_density_dz_TR(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0,
                                     use_inaccurate_form=.false., Z_0p_a=Z_0p_a, &
                                     MassWghtInterpVanOnly=MassWghtInterpVanOnly, h_nv=h_nv)
   else
-    call analytic_int_density_dz(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
-                                 intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
+    call analytic_int_density_dz(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                                 intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                 Z_0p_a=Z_0p_a)
   endif
 
 end subroutine int_density_dz_TR
@@ -577,12 +585,14 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, G_e, &
-                                      dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, intx_dpa_a, &
-                                      inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, &
-                                      h_nv)
+subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
+                                      rho_0, G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
+                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
+                                      MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                               !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
@@ -683,15 +693,15 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S
   endif
   ! 1. Compute vertical integrals
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
-  call generic_plm_update_dpa(bxH0, bxQ0, bxHface, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                              e_a, z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
+  call generic_plm_update_dpa(bxQ0, bxHface, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                              z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
                               use_covarTS, use_varS, rho_ref, EOS)
 
   ! 2. Compute horizontal integrals in the x direction
   if (intx_dpa_a%associated()) then
     ni_block = Ieq-Isq+1 ; nj_block = bxH0%idxE(2)-bxH0%idxS(2)+1
-    call generic_plm_update_intx_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                                     e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
+    call generic_plm_update_intx_dpa(bxH0, bxQ0, bxU0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, &
+                                     S_b_a, e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                      use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
   endif
@@ -699,8 +709,8 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S
   ! 3. Compute horizontal integrals in the y direction
   if (inty_dpa_a%associated()) then
     ni_block = bxH0%idxE(1)-bxH0%idxS(1)+1 ; nj_block = Jeq-Jsq+1
-    call generic_plm_update_inty_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                                     e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
+    call generic_plm_update_inty_dpa(bxH0, bxQ0, bxV0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, &
+                                     S_b_a, e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
                                      massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                      use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
   endif
@@ -712,10 +722,9 @@ end subroutine int_density_dz_generic_plm
 
 !> Computes the vertical (in-layer) integral of the pressure anomaly for a PLM reconstruction by
 !! 5-point Boole's-rule quadrature, filling dpa and optionally its vertical integral intz_dpa.
-subroutine generic_plm_update_dpa(bxH0, bxQ0, bxHface, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, &
-                                  S_b_a, e_a, z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, &
+subroutine generic_plm_update_dpa(bxQ0, bxHface, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                  e_a, z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, &
                                   use_varT, use_covarTS, use_varS, rho_ref, EOS)
-  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                               !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
@@ -890,12 +899,13 @@ end subroutine generic_plm_update_dpa
 
 !> Computes the integral in the x-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling intx_dpa.
-subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                                       e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
+subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, bxU0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, &
+                                       S_b_a, e_a, bathyT_a, z0pres_a, dpa_a, intx_dpa_a, GxRho, G_e, dz_subroundoff, &
                                        massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                        use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
   integer,              intent(in)  :: niblock !< Number of points per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of points per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
@@ -965,7 +975,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
     covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
                 ! [C S ~> degC ppt].
     varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
-  integer :: Isq, Ieq, Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
+  integer :: Isq, Ieq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
   real, dimension(:,:,:), contiguous, pointer :: T_t ! T_t_a viewed as an array [C ~> degC]
   real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
   real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
@@ -986,7 +996,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
   call dpa_a%view(dpa)
   call intx_dpa_a%view(intx_dpa)
 
-  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
+  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
   nullify(varT, covarTS, varS)
   if (use_varT) call tv_a%varT_a%view(varT)
   if (use_covarTS) call tv_a%covarTS_a%view(covarTS)
@@ -1000,7 +1010,7 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
   jstart = bxH0%idxS(2) ; istart = Isq
     jend = bxH0%idxE(2) ; iend = Ieq
 
-    do concurrent (k=kstart:kend, j=bxH0%idxS(2):bxH0%idxE(2), i=Isq:Ieq) &
+    do concurrent (k=bxU0%idxS(3):bxU0%idxE(3), j=bxU0%idxS(2):bxU0%idxE(2), i=bxU0%idxS(1):bxU0%idxE(1)) &
         DO_LOCALITY(local(ii,jj,hWght,hWghtTop,hL,hR,iDenom,Ttl,Tbl,Ttr,Tbr,Stl,Sbl,Str,Sbr,w_left,pos))
       ii = i-istart+1 ; jj = j-jstart+1
       ! Corner values of T and S
@@ -1097,7 +1107,8 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
 
     ! Use Boole's rule to estimate the pressure anomaly change.
     if (use_rho_ref) then
-      do concurrent(k=kstart:kend, j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) DO_LOCALITY(local(intz, pos, ii, jj, m))
+      do concurrent (k=bxU0%idxS(3):bxU0%idxE(3), j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
+          DO_LOCALITY(local(intz, pos, ii, jj, m))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i+1,j,k)
         do m = 2,4
@@ -1111,7 +1122,8 @@ subroutine generic_plm_update_intx_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
                               12.0*intz(3))
       enddo
     else
-      do concurrent(k=kstart:kend, j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) DO_LOCALITY(local(intz, pos, ii, jj, m))
+      do concurrent (k=bxU0%idxS(3):bxU0%idxE(3), j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
+          DO_LOCALITY(local(intz, pos, ii, jj, m))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i+1,j,k)
         do m = 2,4
@@ -1133,12 +1145,13 @@ end subroutine generic_plm_update_intx_dpa
 
 !> Computes the integral in the y-direction of the pressure anomaly difference for a PLM
 !! reconstruction by 5-point Boole's-rule quadrature, filling inty_dpa.
-subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                                       e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
+subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, bxV0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, &
+                                       S_b_a, e_a, bathyT_a, z0pres_a, dpa_a, inty_dpa_a, GxRho, G_e, dz_subroundoff, &
                                        massWeightToggle, TopWeightToggle, massWeightNVonlyToggle, h_nonvanished, &
                                        use_rho_ref, use_stanley_eos, use_varT, use_covarTS, use_varS, rho_ref, EOS)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   integer,              intent(in)  :: niblock !< Number of points per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of points per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
@@ -1208,7 +1221,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
     covarTS, &  ! The SGS covariance of salinity and potential temperature in tv_a
                 ! [C S ~> degC ppt].
     varS        ! The SGS variance of salinity in tv_a [S2 ~> ppt2].
-  integer :: Isq, Ieq, Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
+  integer :: Jsq, Jeq, i, j, k, m, n, pos, jstart, jend, istart, iend, ii, jj
   real, dimension(:,:,:), contiguous, pointer :: T_t ! T_t_a viewed as an array [C ~> degC]
   real, dimension(:,:,:), contiguous, pointer :: T_b ! T_b_a viewed as an array [C ~> degC]
   real, dimension(:,:,:), contiguous, pointer :: S_t ! S_t_a viewed as an array [S ~> ppt]
@@ -1229,7 +1242,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
   call dpa_a%view(dpa)
   call inty_dpa_a%view(inty_dpa)
 
-  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
+  Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
   nullify(varT, covarTS, varS)
   if (use_varT) call tv_a%varT_a%view(varT)
   if (use_covarTS) call tv_a%covarTS_a%view(covarTS)
@@ -1243,7 +1256,7 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
   jstart = Jsq ; istart = bxH0%idxS(1)
     jend = Jeq ; iend = bxH0%idxE(1)
 
-    do concurrent (k=kstart:kend, j=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1))
+    do concurrent (k=bxV0%idxS(3):bxV0%idxE(3), j=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1))
       ii = i-istart+1 ; jj = j-jstart+1
       ! Corner values of T and S
       ! hWght is the distance measure by which the cell is violation of
@@ -1340,7 +1353,8 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
 
     ! Use Boole's rule to estimate the pressure anomaly change.
     if (use_rho_ref) then
-      do concurrent (k=kstart:kend, j=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(ii,jj,intz,pos))
+      do concurrent (k=bxV0%idxS(3):bxV0%idxE(3), j=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
+          DO_LOCALITY(local(ii,jj,intz,pos))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i,j+1,k)
         do m = 2,4
@@ -1354,7 +1368,8 @@ subroutine generic_plm_update_inty_dpa(bxH0, bxQ0, niblock, njblock, kstart, ken
                               12.0*intz(3))
       enddo
     else
-      do concurrent (k=kstart:kend, j=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(ii,jj,intz,pos))
+      do concurrent (k=bxV0%idxS(3):bxV0%idxE(3), j=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
+          DO_LOCALITY(local(ii,jj,intz,pos))
         ii = i-istart+1 ; jj = j-jstart+1
         intz(1) = dpa(i,j,k) ; intz(5) = dpa(i,j+1,k)
         do m = 2,4
@@ -1903,6 +1918,8 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
+  type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
+  type(Box_t) :: bxV0  ! The v-point box of the single layer, [isc:iec, JscB:JecB, 1:1]
   integer :: halo_size_val ! halo_size, or 0 if it is absent
   real    :: dP_tiny_val ! dP_tiny, or 0 if it is absent [R L2 T-2 ~> Pa]
   integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
@@ -1925,6 +1942,9 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
   call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,1])
+  call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
+  call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,1])
+  call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,1])
   call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
   call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
   call p_a%alloc(lb=[LBOUND(p_t),1], ub=[UBOUND(p_t),2], source=reshape([p_t, p_b], [SHAPE(p_t),2]))
@@ -1938,7 +1958,7 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   if (present(bathyP)) call bathyP_a%alloc(lb=LBOUND(bathyP), ub=UBOUND(bathyP), source=bathyP)
   if (present(P_surf)) call P_surf_a%alloc(lb=LBOUND(P_surf), ub=UBOUND(P_surf), source=P_surf)
 
-  call int_specific_vol_dp_TR(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, intx_dza_a, &
+  call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, intx_dza_a, &
                               inty_dza_a, halo_size_val, bathyP_a, P_surf_a, dP_tiny_val, MassWghtInterp_val, &
                               MassWghtInterpVanOnly_val, p_nv_val)
 
@@ -1949,16 +1969,18 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   call T_a%free() ; call S_a%free() ; call p_a%free() ; call dza_a%free()
   call intp_dza_a%free() ; call intx_dza_a%free() ; call inty_dza_a%free()
   call bathyP_a%free() ; call P_surf_a%free()
-  call bxH0%free() ; call bxQ0%free()
+  call bxH0%free() ; call bxQ0%free() ; call bxU0%free() ; call bxV0%free()
 
 end subroutine int_specific_vol_dp
 
 !> The implementation of int_specific_vol_dp, for layers kstart to kend of array containers.
-subroutine int_specific_vol_dp_TR(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+subroutine int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
                                   intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                   MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
@@ -1994,7 +2016,7 @@ subroutine int_specific_vol_dp_TR(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS, dza
                                      intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                      MassWghtInterpVanOnly, p_nv)
   else
-    call analytic_int_specific_vol_dp(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
+    call analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, T_a, S_a, p_a, alpha_ref, EOS, dza_a, intp_dza_a, &
                                       intx_dza_a, inty_dza_a, halo_size, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp)
   endif
 
@@ -2614,10 +2636,11 @@ end subroutine int_spec_vol_dp_generic_plm
 
 
 !> Diagnose the fractional mass weighting in a layer that might be used with a Boussinesq calculation.
-subroutine diagnose_mass_weight_Z(bxH0, bxQ0, e_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
-                                  MassWt_u_a, MassWt_v_a, MassWghtInterpVanOnly, h_nv)
+subroutine diagnose_mass_weight_Z(bxH0, bxU0, bxV0, e_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, MassWt_u_a, &
+                                  MassWt_v_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
   type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
   type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
@@ -2639,7 +2662,7 @@ subroutine diagnose_mass_weight_Z(bxH0, bxQ0, e_a, bathyT_a, SSH_a, dz_neglect, 
   logical :: top_massWeight ! Indicates whether to do mass weighting the sea surface
   real :: massWeightNVonlyToggle    ! A non-dimensional toggle factor for only using mass weighting
   real :: h_nonvanished             ! nonvanished height [Z ~> m]
-  integer :: Isq, Ieq, Jsq, Jeq, i, j
+  integer :: i, j
   real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: MassWt_u ! Layer k of MassWt_u_a [nondim]
@@ -2659,8 +2682,6 @@ subroutine diagnose_mass_weight_Z(bxH0, bxQ0, e_a, bathyT_a, SSH_a, dz_neglect, 
     call MassWt_u_a%view(view3d) ; MassWt_u(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     call MassWt_v_a%view(view3d) ; MassWt_v(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
 
-    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
-    Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
     do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
@@ -2669,7 +2690,7 @@ subroutine diagnose_mass_weight_Z(bxH0, bxQ0, e_a, bathyT_a, SSH_a, dz_neglect, 
     h_nonvanished = h_nv
 
     ! Calculate MassWt_u
-    do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) DO_LOCALITY(local(hWght, hL, hR, iDenom))
+    do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) DO_LOCALITY(local(hWght, hL, hR, iDenom))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation
       ! of T,S along the top and bottom integrals, like thickness weighting.
@@ -2694,7 +2715,7 @@ subroutine diagnose_mass_weight_Z(bxH0, bxQ0, e_a, bathyT_a, SSH_a, dz_neglect, 
     enddo
 
     ! Calculate MassWt_v
-    do concurrent (J=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(hWght, hL, hR, iDenom))
+    do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) DO_LOCALITY(local(hWght, hL, hR, iDenom))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation
       ! of T,S along the top and bottom integrals, like thickness weighting.
@@ -2723,10 +2744,11 @@ end subroutine diagnose_mass_weight_Z
 
 
 !> Diagnose the fractional mass weighting in a layer that might be used with a non-Boussinesq calculation.
-subroutine diagnose_mass_weight_p(bxH0, bxQ0, p_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
-                                  MassWt_u_a, MassWt_v_a, MassWghtInterpVanOnly, p_nv)
+subroutine diagnose_mass_weight_p(bxH0, bxU0, bxV0, p_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, MassWt_u_a, &
+                                  MassWt_v_a, MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
   type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
   real,                 intent(in)  :: dP_neglect !<!< A miniscule pressure change with
                                            !! the same units as p_t [R L2 T-2 ~> Pa]
@@ -2752,7 +2774,7 @@ subroutine diagnose_mass_weight_p(bxH0, bxQ0, p_a, bathyP_a, P_surf_a, dP_neglec
                                     ! if at least one side vanished (0 or 1) [nondim]
   real :: p_nonvanished             ! nonvanished pressure [R L2 T-2 ~> Pa]
 
-  integer :: Isq, Ieq, Jsq, Jeq, i, j
+  integer :: i, j
   real, dimension(:,:), contiguous, pointer :: bathyP ! bathyP_a viewed as an array [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: P_surf ! P_surf_a viewed as an array [R L2 T-2 ~> Pa]
   real, dimension(:,:), contiguous, pointer :: MassWt_u ! Layer k of MassWt_u_a [nondim]
@@ -2772,8 +2794,6 @@ subroutine diagnose_mass_weight_p(bxH0, bxQ0, p_a, bathyP_a, P_surf_a, dP_neglec
     call MassWt_u_a%view(view3d) ; MassWt_u(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     call MassWt_v_a%view(view3d) ; MassWt_v(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
 
-    Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1)
-    Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
     do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
@@ -2783,7 +2803,7 @@ subroutine diagnose_mass_weight_p(bxH0, bxQ0, p_a, bathyP_a, P_surf_a, dP_neglec
     p_nonvanished = p_nv
 
     ! Calculate MassWt_u
-    do concurrent (j=bxH0%idxS(2):bxH0%idxE(2), I=Isq:Ieq) DO_LOCALITY(local(hWght, hL, hR, iDenom))
+    do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) DO_LOCALITY(local(hWght, hL, hR, iDenom))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation
       ! of T,S along the top and bottom integrals, like thickness weighting.
@@ -2811,7 +2831,7 @@ subroutine diagnose_mass_weight_p(bxH0, bxQ0, p_a, bathyP_a, P_surf_a, dP_neglec
     enddo
 
     ! Calculate MassWt_v
-    do concurrent (J=Jsq:Jeq, i=bxH0%idxS(1):bxH0%idxE(1)) DO_LOCALITY(local(hWght, hL, hR, iDenom))
+    do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) DO_LOCALITY(local(hWght, hL, hR, iDenom))
       ! hWght is the distance measure by which the cell is violation of
       ! hydrostatic consistency. For large hWght we bias the interpolation
       ! of T,S along the top and bottom integrals, like thickness weighting.

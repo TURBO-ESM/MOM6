@@ -240,13 +240,17 @@ end subroutine record_PF_vgrid_consts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
-                                       vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, PFu_bc_diag_a, PFv_bc_diag_a, &
-                                       p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, &
+                                       PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, PFu_bc_diag_a, &
+                                       PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                                intent(in)  :: bxU0 !< The u-point box of the whole column,
+                                                                  !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),                                intent(in)  :: bxV0 !< The v-point box of the whole column,
+                                                                  !! [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                                                      !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
@@ -445,7 +449,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxH
       SSH(i,j) = min(-bathyT(i,j) - meanSL(i,j), 0.0)
     enddo
     if (use_EOS) then
-      call int_specific_vol_dp_TR(bxH0, bxQ0, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
+      call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, tv_a%T_a, tv_a%S_a, p_a, 0.0, tv_a%eqn_of_state, dz_geo_a, &
                                   intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, &
                                   P_surf_a=P_surf_a, dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., &
                                   p_nv=0.0)
@@ -460,7 +464,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxH
       enddo ; enddo ; enddo
     endif
 
-    call calc_SAL(bxH0, bxQ0, bxHface, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
+    call calc_SAL(bxH0, bxHface, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
     do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       geopot_bot(i,j) = geopot_bot(i,j) - vgrid%g_Earth*e_sal(i,j)
     enddo
@@ -595,10 +599,10 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxH
     enddo ! k-loop
   else ! .not. use_EOS
     do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
-      do concurrent (j=js:je, I=Isq:Ieq)
+      do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1))
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * IdxCu(I,j)
       enddo
-      do concurrent (J=Jsq:Jeq, i=is:ie)
+      do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1))
         PFv(i,J,k) = -(M(i,j+1,k) - M(i,j,k)) * IdyCv(i,J)
       enddo
     enddo
@@ -615,13 +619,17 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, CS, &
-                                    PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, &
-                                    eta_a)
+subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+                                    vgrid, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
+                                    e_tide_sal_a, pbce_a, eta_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxU0 !< The u-point box of the whole column,
+                                                              !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),                              intent(in)  :: bxV0 !< The v-point box of the whole column,
+                                                              !! [isc:iec, JscB:JecB, 1:nz]
   type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
                                                                    !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(Box_t),                              intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
@@ -879,10 +887,10 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, bxHbuf, bxHisop, h_a, t
     enddo ! k-loop
   else ! .not. use_EOS
     do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
-      do concurrent (j=js:je, I=Isq:Ieq)
+      do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1))
         PFu(I,j,k) = -(M(i+1,j,k) - M(i,j,k)) * IdxCu(I,j)
       enddo
-      do concurrent (J=Jsq:Jeq, i=is:ie)
+      do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1))
         PFv(i,J,k) = -(M(i,j+1,k) - M(i,j,k)) * IdyCv(i,J)
       enddo
     enddo
@@ -914,11 +922,9 @@ end subroutine PressureForce_Mont_Bouss
 !> The Fortran-only work the Montgomery forms need done before them: checks that the module is
 !! initialized and that the equation of state is supported, the self-attraction and loading
 !! geopotential anomaly (PressureForce_Mont_Bouss only), and the tidal geopotential anomalies.
-subroutine PressureForce_Mont_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
+subroutine PressureForce_Mont_pre(bxH0, bxHface, h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
   type(Box_t),                               intent(in)    :: bxH0 !< The h-point box of the whole column,
                                                                    !! [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),                               intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
-                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),                               intent(in)    :: bxHface !< h-points on both sides of the u and v faces,
                                                                       !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure.
@@ -974,7 +980,7 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS, e_s
         enddo ; enddo
       enddo
       call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
-      call calc_SAL(bxH0, bxQ0, bxHface, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
+      call calc_SAL(bxH0, bxHface, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
                     tmp_scale=US%Z_to_m)
       call e_sal_a%copy2F(e_sal)
       call e_sal_a%free()
@@ -1072,11 +1078,11 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GF
   real :: dz_neglect         ! A vertical distance that is so small it is usually lost
                              ! in roundoff and can be neglected [Z ~> m].
   integer :: EOSdom(3,2)     ! The computational domain for the equation of state
-  integer :: Isq, Ieq, Jsq, Jeq, nz, i, j, k, kstart, kend, kk
+  integer :: Isq, Jsq, nz, i, j, k, kstart, kend, kk
   type(Box_t) :: bxHfaceBlk ! h-points on both sides of the u and v faces in one block of layers,
                             ! [Isq:Ieq+1, Jsq:Jeq+1, kstart:kend]
 
-  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
+  Isq = bxQ0%idxS(1) ; Jsq = bxQ0%idxS(2) ; nz = bxH0%idxE(3)
 
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S)
@@ -1216,9 +1222,9 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS
   real, dimension(:,:,:), contiguous, pointer :: alpha_star ! alpha_star_a viewed as an array [R-1 ~> m3 kg-1]
   logical :: use_EOS         ! If true, density is calculated from T & S using an equation of state.
   integer, dimension(2) :: EOSdom ! The computational domain for the equation of state
-  integer :: Isq, Ieq, Jsq, Jeq, nz, i, j, k
+  integer :: Isq, Jsq, Jeq, nz, i, j, k
 
-  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
+  Isq = bxQ0%idxS(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
   EOSdom(1) = Isq - (p_a%lb(1)-1) ;  EOSdom(2) = bxH0%idxE(1)+1 - (p_a%lb(1)-1)
 
   use_EOS = associated(tv_a%eqn_of_state)
