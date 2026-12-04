@@ -1948,12 +1948,13 @@ subroutine int_specific_vol_dp(T, S, p_t, p_b, alpha_ref, HI, EOS, US, &
   call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
   call bxU0%set(idxS=[HI%IscB,HI%jsc,1], idxE=[HI%IecB,HI%jec,1])
   call bxV0%set(idxS=[HI%isc,HI%JscB,1], idxE=[HI%iec,HI%JecB,1])
+  ! dza is computed within halo_size points of bxH0, and also at the h-points on both sides of the
+  ! u faces if intx_dza is requested and of the v faces if inty_dza is requested.
   halo = MAX(halo_size_val,0)
   ish = bxH0%idxS(1)-halo ; ieh = bxH0%idxE(1)+halo ; jsh = bxH0%idxS(2)-halo ; jeh = bxH0%idxE(2)+halo
   if (present(intx_dza)) then ; ish = MIN(bxQ0%idxS(1),ish) ; ieh = MAX(bxQ0%idxE(1)+1,ieh) ; endif
   if (present(inty_dza)) then ; jsh = MIN(bxQ0%idxS(2),jsh) ; jeh = MAX(bxQ0%idxE(2)+1,jeh) ; endif
-  call bxHdza%safe_alloc(ndims=3)
-  call bxHdza%set(idxS=[ish,jsh,1], idxE=[ieh,jeh,1])
+  bxHdza = bxH0%growBy(lo=[bxH0%idxS(1)-ish,bxH0%idxS(2)-jsh,0], hi=[ieh-bxH0%idxE(1),jeh-bxH0%idxE(2),0])
   call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
   call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
   call p_a%alloc(lb=[LBOUND(p_t),1], ub=[UBOUND(p_t),2], source=reshape([p_t, p_b], [SHAPE(p_t),2]))

@@ -116,17 +116,34 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   type(Box_t) :: bxUintf ! u-points at every interface, [IscB:IecB, jsc:jec, 1:nz+1]
   type(Box_t) :: bxVintf ! v-points at every interface, [isc:iec, JscB:JecB, 1:nz+1]
 
+  ! The base boxes, one per stagger, over the computational domain and every layer.  Every kernel of
+  ! the call tree iterates them or a box grown from them.
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
   call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[G%isc,G%jsc,1], idxE=[G%iec,G%jec,GV%ke])
   call bxQ0%set(idxS=[G%IscB,G%JscB,1], idxE=[G%IecB,G%JecB,GV%ke])
   call bxU0%set(idxS=[G%IscB,G%jsc,1], idxE=[G%IecB,G%jec,GV%ke])
   call bxV0%set(idxS=[G%isc,G%JscB,1], idxE=[G%iec,G%JecB,GV%ke])
+  ! The h-points on both sides of every u and v face, which the face pressure gradients difference;
+  ! built from bxQ0 because the range starts at Isq and Jsq.  Used by PressureForce_FV_Bouss,
+  ! PressureForce_FV_nonBouss, PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss, Set_pbce_Bouss,
+  ! Set_pbce_nonBouss, calc_SAL and the density integrals, and passed as the dza range of
+  ! int_specific_vol_dp_TR by PressureForce_FV_nonBouss.
   bxHface = bxQ0%growBy(lo=[0,0,0], hi=[1,1,0])
+  ! The interior interfaces, with no horizontal halo.  Used by PressureForce_Mont_nonBouss and
+  ! Set_pbce_nonBouss.
   bxHintI = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
+  ! bxHface split at nk_rho_varies into the variable-density mixed and buffer layers and the interior
+  ! layers below them; built from bxQ0 for the same reason as bxHface.  Used by PressureForce_FV_Bouss,
+  ! PressureForce_FV_nonBouss, PressureForce_Mont_Bouss and PressureForce_Mont_nonBouss.
   bxHbuf = bxQ0%growBy(lo=[0,0,0], hi=[1,1,GV%nk_rho_varies-GV%ke])
   bxHisop = bxQ0%growBy(lo=[0,0,-GV%nk_rho_varies], hi=[1,1,0])
+  ! The h-points where PressureForce_Mont_nonBouss has int_specific_vol_dp_TR compute dz_geo for the
+  ! self-attraction and loading; a halo of one point covers bxHface, where dz_geo is summed into the
+  ! sea surface height, in either memory mode.
   bxHhalo = bxH0%growBy(lo=[1,1,0], hi=[1,1,0])
+  ! The u- and v-points at every interface, for the corrections to intx_za and inty_za in
+  ! PressureForce_FV_Bouss and to intx_pa and inty_pa in PressureForce_FV_nonBouss.
   bxUintf = bxU0%growBy(lo=[0,0,0], hi=[0,0,1])
   bxVintf = bxV0%growBy(lo=[0,0,0], hi=[0,0,1])
   if (CS%Analytic_FV_PGF) then
