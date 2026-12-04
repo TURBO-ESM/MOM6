@@ -1703,10 +1703,6 @@ subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a
   real :: dRdS_scale ! A factor to convert drho_dS to the desired units [R ppt m3 S-1 kg-1 ~> 1]
   real :: dRdp_scale ! A factor to convert drho_dp to the desired units [T-2 L2 s2 m-2 ~> 1]
 
-  ! We should never reach this point with quadrature. EOS_quadrature indicates that numerical
-  ! integration be used instead of analytic. This is a safety check.
-  if (EOS%EOS_quadrature) call MOM_error(FATAL, "EOS_quadrature is set!")
-
   select case (EOS%form_of_EOS)
     case (EOS_LINEAR)
       dRdT_scale = EOS%kg_m3_to_R * EOS%C_to_degC
@@ -1729,8 +1725,6 @@ subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a
                                       intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, MassWghtInterp, &
                                       SV_scale=EOS%R_to_kg_m3, pres_scale=EOS%RL2_T2_to_Pa, temp_scale=EOS%C_to_degC, &
                                       saln_scale=EOS%S_to_ppt)
-    case default
-      call MOM_error(FATAL, "No analytic integration option is available with this EOS!")
   end select
 
 end subroutine analytic_int_specific_vol_dp
@@ -1783,10 +1777,6 @@ subroutine analytic_int_density_dz(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho
   real :: dRdS_scale ! A factor to convert drho_dS to the desired units [R ppt m3 S-1 kg-1 ~> 1]
   real :: dRdp_scale ! A factor to convert drho_dp to the desired units [T-2 L2 s2 m-2 ~> 1]
   real :: pres_scale ! A multiplicative factor to convert pressure into Pa [Pa T2 R-1 L-2 ~> 1]
-
-  ! We should never reach this point with quadrature. EOS_quadrature indicates that numerical
-  ! integration be used instead of analytic. This is a safety check.
-  if (EOS%EOS_quadrature) call MOM_error(FATAL, "EOS_quadrature is set!")
 
   select case (EOS%form_of_EOS)
     case (EOS_LINEAR)
@@ -1844,8 +1834,6 @@ subroutine analytic_int_density_dz(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho
                                        MassWghtInterp, rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, saln_scale=1.0, &
                                        Z_0p_a=Z_0p_a)
       endif
-    case default
-      call MOM_error(FATAL, "No analytic integration option is available with this EOS!")
   end select
 
 end subroutine analytic_int_density_dz
@@ -2006,6 +1994,8 @@ subroutine EOS_init(param_file, EOS, US, use_conT_absS)
   call get_param(param_file, mdl, "EOS_QUADRATURE", EOS%EOS_quadrature, &
                  "If true, always use the generic (quadrature) code "//&
                  "code for the integrals of density.", default=EOS_quad_default)
+  if (EOS_quad_default .and. .not.EOS%EOS_quadrature) &
+    call MOM_error(FATAL, "No analytic integration option is available with this EOS!")
 
   TFREEZE_DEFAULT = TFREEZE_LINEAR_STRING
   if ((EOS%form_of_EOS == EOS_TEOS10 .or. EOS%form_of_EOS == EOS_ROQUET_RHO .or. &
