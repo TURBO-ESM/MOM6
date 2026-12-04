@@ -1735,9 +1735,8 @@ end subroutine analytic_int_specific_vol_dp
 !> This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine analytic_int_density_dz(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
-                                   intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
-                                   Z_0p_a)
+subroutine analytic_int_density_dz(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+                                   intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
@@ -1791,10 +1790,10 @@ subroutine analytic_int_density_dz(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, 
       dRdS_scale = EOS%kg_m3_to_R * EOS%S_to_ppt
       dRdp_scale = EOS%kg_m3_to_R * EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (dRdT_scale /= 1.0) .or. (dRdS_scale /= 1.0) .or. (dRdp_scale /= 1.0)) then
-        call int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, &
-                                   rho_scale*EOS%Rho_T0_S0, dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, &
-                                   dRdp_scale*EOS%dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
-                                   dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
+        call int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, rho_scale*EOS%Rho_T0_S0, &
+                                   dRdT_scale*EOS%dRho_dT, dRdS_scale*EOS%dRho_dS, dRdp_scale*EOS%dRho_dp, dpa_a, &
+                                   intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                   Z_0p_a=Z_0p_a)
       else
         call int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS%Rho_T0_S0, &
                                    EOS%dRho_dT, EOS%dRho_dS, EOS%dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, &
@@ -1809,36 +1808,33 @@ subroutine analytic_int_density_dz(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, 
                                    pres_scale, temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
       else
         call int_density_dz_wright(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
-                                   intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
-                                   rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, saln_scale=1.0, Z_0p_a=Z_0p_a)
+                                   intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale=1.0, &
+                                   pres_scale=1.0, temp_scale=1.0, saln_scale=1.0, Z_0p_a=Z_0p_a)
       endif
     case (EOS_WRIGHT_FULL)
       rho_scale = EOS%kg_m3_to_R
       pres_scale = EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (pres_scale /= 1.0) .or. (EOS%C_to_degC /= 1.0) .or. (EOS%S_to_ppt /= 1.0)) then
-        call int_density_dz_wright_full(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
-                                        intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                        MassWghtInterp, rho_scale, pres_scale, temp_scale=EOS%C_to_degC, &
-                                        saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
+        call int_density_dz_wright_full(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+                                        intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                        rho_scale, pres_scale, temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, &
+                                        Z_0p_a=Z_0p_a)
       else
-        call int_density_dz_wright_full(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
-                                        intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                        MassWghtInterp, rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, &
-                                        saln_scale=1.0, Z_0p_a=Z_0p_a)
+        call int_density_dz_wright_full(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+                                        intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                        rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, saln_scale=1.0, Z_0p_a=Z_0p_a)
       endif
     case (EOS_WRIGHT_REDUCED)
       rho_scale = EOS%kg_m3_to_R
       pres_scale = EOS%RL2_T2_to_Pa
       if ((rho_scale /= 1.0) .or. (pres_scale /= 1.0) .or. (EOS%C_to_degC /= 1.0) .or. (EOS%S_to_ppt /= 1.0)) then
-        call int_density_dz_wright_red(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
-                                       intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                       MassWghtInterp, rho_scale, pres_scale, temp_scale=EOS%C_to_degC, &
-                                       saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
+        call int_density_dz_wright_red(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+                                       intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale, &
+                                       pres_scale, temp_scale=EOS%C_to_degC, saln_scale=EOS%S_to_ppt, Z_0p_a=Z_0p_a)
       else
-        call int_density_dz_wright_red(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
-                                       intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
-                                       MassWghtInterp, rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, &
-                                       saln_scale=1.0, Z_0p_a=Z_0p_a)
+        call int_density_dz_wright_red(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+                                       intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                       rho_scale=1.0, pres_scale=1.0, temp_scale=1.0, saln_scale=1.0, Z_0p_a=Z_0p_a)
       endif
     case default
       call MOM_error(FATAL, "No analytic integration option is available with this EOS!")

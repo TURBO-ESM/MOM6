@@ -385,18 +385,24 @@ end subroutine record_PF_FV_AD
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHintI, bxHface, &
-                                     h_a, tv_a, PFu_a, PFv_a, Gcore, Domain, Z_ref, symmetric, turns, &
-                                     L_T_to_m_s, RL2_T2_to_Pa, Z_to_m, vgrid, CS, sal_opts, SAL_CSp, tide_opts, now, &
-                                     have_ALE, AD_a, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
-                                     e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+                                     Domain, Z_ref, symmetric, turns, L_T_to_m_s, RL2_T2_to_Pa, Z_to_m, vgrid, CS, &
+                                     sal_opts, SAL_CSp, tide_opts, now, have_ALE, AD_a, p_atm_a, e_tidal_eq_a, &
+                                     e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, &
+                                     T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
-  type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
   type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
-                                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
+  type(Box_t),                                intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
+                                                                    !! layers,
+                                                                    !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+  type(Box_t),                                intent(in)  :: bxHisop !< h-points beside the faces in the interior
+                                                                     !! layers,
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(MOM_domain_type),                    pointer, intent(in) :: Domain !< The ocean model domain,
                                                                           !! passed whole to calc_SAL
@@ -714,12 +720,12 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHintI, bxHface, &
         p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
+        do concurrent (k=bxHbuf%idxS(3):bxHbuf%idxE(3), i=bxHbuf%idxS(1):bxHbuf%idxE(1))
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
         enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
-        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
+        do concurrent (k=bxHisop%idxS(3):bxHisop%idxE(3), i=bxHisop%idxS(1):bxHisop%idxE(1))
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
@@ -1250,7 +1256,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxHintI, bxHface, &
   endif
 
   if (pbce_a%associated()) then
-    call set_pbce_nonBouss(bxH0, bxQ0, bxHintI, bxHface, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
+    call set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
   endif
 
   if (eta_a%associated()) then
@@ -1312,18 +1318,23 @@ end subroutine PressureForce_FV_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_FV_Bouss(bxH0, bxQ0, bxHface, &
-                                  h_a, tv_a, PFu_a, PFv_a, Domain, Z_ref, symmetric, turns, RL2_T2_to_Pa, &
-                                  R_to_kg_m3, Z_to_m, Gcore, vgrid, CS, sal_opts, SAL_CSp, have_ALE, AD_a, p_atm_a, &
-                                  e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
-                                  MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
-                                  pbce_a, eta_a)
+subroutine PressureForce_FV_Bouss(bxH0, bxQ0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Domain, Z_ref, &
+                                  symmetric, turns, RL2_T2_to_Pa, R_to_kg_m3, Z_to_m, Gcore, vgrid, CS, sal_opts, &
+                                  SAL_CSp, have_ALE, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
+                                  e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, &
+                                  rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
-                                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                                intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
+                                                                    !! layers,
+                                                                    !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+  type(Box_t),                                intent(in)  :: bxHisop !< h-points beside the faces in the interior
+                                                                     !! layers,
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
   type(MOM_domain_type),                    pointer, intent(in) :: Domain !< The ocean model domain,
                                                                           !! passed whole to calc_SAL
   real,                                     intent(in)  :: Z_ref
@@ -1722,13 +1733,13 @@ subroutine PressureForce_FV_Bouss(bxH0, bxQ0, bxHface, &
         p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
+        do concurrent (k=bxHbuf%idxS(3):bxHbuf%idxE(3), i=bxHbuf%idxS(1):bxHbuf%idxE(1))
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
         enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
 
-        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
+        do concurrent (k=bxHisop%idxS(3):bxHisop%idxE(3), i=bxHisop%idxS(1):bxHisop%idxE(1))
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
@@ -2556,7 +2567,7 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS, ALE_C
   type(Box_t),                               intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
                                                                    !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),                               intent(in)    :: bxHface !< h-points on both sides of the u and v faces,
-                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                      !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure
   type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure
   type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type

@@ -278,9 +278,9 @@ end subroutine set_params_linear
 !>   This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, &
-                                 dRho_dS, dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
-                                 dz_neglect, MassWghtInterp, Z_0p_a)
+subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, dRho_dS, &
+                                 dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
+                                 MassWghtInterp, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]

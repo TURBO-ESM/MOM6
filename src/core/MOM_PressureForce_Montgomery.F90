@@ -240,17 +240,22 @@ end subroutine record_PF_vgrid_consts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHintI, &
-                                       bxHface, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, &
-                                       sal_opts, SAL_CSp, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
-                                       e_tide_sal_a, pbce_a, eta_a)
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, bxHintI, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+                                       vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, PFu_bc_diag_a, PFv_bc_diag_a, &
+                                       p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
-  type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
   type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
-                                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
+  type(Box_t),                                intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
+                                                                    !! layers,
+                                                                    !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+  type(Box_t),                                intent(in)  :: bxHisop !< h-points beside the faces in the interior
+                                                                     !! layers,
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(MOM_domain_type),                    pointer, intent(in) :: Domain !< The ocean model domain,
@@ -484,12 +489,12 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHintI, &
         p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
+        do concurrent (k=bxHbuf%idxS(3):bxHbuf%idxE(3), i=bxHbuf%idxS(1):bxHbuf%idxE(1))
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
         enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
-        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
+        do concurrent (k=bxHisop%idxS(3):bxHisop%idxE(3), i=bxHisop%idxS(1):bxHisop%idxE(1))
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
@@ -561,7 +566,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHintI, &
 
   ! Note that ddM/dPb = alpha_star(i,j,1)
   if (pbce_a%associated()) then
-    call Set_pbce_nonBouss(bxH0, bxQ0, bxHintI, bxHface, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
+    call Set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -610,14 +615,20 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, CS, PFu_bc_diag_a, &
-                                    PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
+subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, CS, &
+                                    PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, &
+                                    eta_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
-                                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                              intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
+                                                                  !! layers,
+                                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+  type(Box_t),                              intent(in)  :: bxHisop !< h-points beside the faces in the interior layers,
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness [H ~> m].
@@ -784,13 +795,13 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, h_a, tv_a, PFu_a, PFv_a
         p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
-        do concurrent (k=1:nkmb, i=Isq:Ieq+1)
+        do concurrent (k=bxHbuf%idxS(3):bxHbuf%idxE(3), i=bxHbuf%idxS(1):bxHbuf%idxE(1))
           T_use(i,j,k) = T(i,j,k) ; S_use(i,j,k) = S(i,j,k)
         enddo
         call calculate_density(T(:,j,nkmb), S(:,j,nkmb), p_ref, Rho_cv_BL(:), &
                                tv_a%eqn_of_state, EOSdom)
 
-        do concurrent (k=nkmb+1:nz, i=Isq:Ieq+1)
+        do concurrent (k=bxHisop%idxS(3):bxHisop%idxE(3), i=bxHisop%idxS(1):bxHisop%idxE(1))
           if (Rlay(k) < Rho_cv_BL(i)) then
             T_use(i,j,k) = T(i,j,nkmb) ; S_use(i,j,k) = S(i,j,nkmb)
           else
@@ -909,7 +920,7 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS, e_s
   type(Box_t),                               intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
                                                                    !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),                               intent(in)    :: bxHface !< h-points on both sides of the u and v faces,
-                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                      !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure.
   type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure.
   type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
@@ -1019,7 +1030,7 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GF
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
-                                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                    intent(in)  :: e_a !< Interface height [Z ~> m].
@@ -1160,14 +1171,14 @@ end subroutine Set_pbce_Bouss
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the column mass.
-subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHintI, bxHface, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
+subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
-  type(Box_t),                              intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
   type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
-                                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                              intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
   type(PressureForce_tv_type),          intent(in)  :: tv_a !< Thermodynamic variables

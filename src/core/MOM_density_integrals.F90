@@ -242,8 +242,8 @@ subroutine int_density_dz_TR(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0,
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
   if (EOS_quadrature(EOS)) then
-    call int_density_dz_generic_pcm(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
-                                    intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+    call int_density_dz_generic_pcm(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+                                    intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                     use_inaccurate_form=.false., Z_0p_a=Z_0p_a, &
                                     MassWghtInterpVanOnly=MassWghtInterpVanOnly, h_nv=h_nv)
   else
@@ -256,8 +256,8 @@ end subroutine int_density_dz_TR
 
 !> Calculates (by numerical quadrature) integrals of pressure anomalies across layers, which
 !! are required for calculating the finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_generic_pcm(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
-                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+subroutine int_density_dz_generic_pcm(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+                                      intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                       use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
@@ -577,10 +577,10 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
-                                      G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
-                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
-                                      MassWghtInterpVanOnly, h_nv)
+subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, G_e, &
+                                      dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, intx_dpa_a, &
+                                      inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, &
+                                      h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
@@ -683,9 +683,8 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S
   endif
   ! 1. Compute vertical integrals
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
-  call generic_plm_update_dpa(bxH0, bxQ0, bxHface, &
-                              ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                              z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
+  call generic_plm_update_dpa(bxH0, bxQ0, bxHface, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                              e_a, z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
                               use_covarTS, use_varS, rho_ref, EOS)
 
   ! 2. Compute horizontal integrals in the x direction
@@ -713,10 +712,9 @@ end subroutine int_density_dz_generic_plm
 
 !> Computes the vertical (in-layer) integral of the pressure anomaly for a PLM reconstruction by
 !! 5-point Boole's-rule quadrature, filling dpa and optionally its vertical integral intz_dpa.
-subroutine generic_plm_update_dpa(bxH0, bxQ0, bxHface, &
-                                  niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
-                                  z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
-                                  use_covarTS, use_varS, rho_ref, EOS)
+subroutine generic_plm_update_dpa(bxH0, bxQ0, bxHface, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, &
+                                  S_b_a, e_a, z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, &
+                                  use_varT, use_covarTS, use_varS, rho_ref, EOS)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
@@ -1377,9 +1375,9 @@ end subroutine generic_plm_update_inty_dpa
 
 !> Compute pressure gradient force integrals for layer "k" and the case where T and S
 !! are parabolic profiles
-subroutine int_density_dz_generic_ppm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
-                                      G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
-                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, Z_0p_a, MassWghtInterpVanOnly, h_nv)
+subroutine int_density_dz_generic_ppm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, G_e, &
+                                      dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, intx_dpa_a, &
+                                      inty_dpa_a, MassWghtInterp, Z_0p_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
   type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
@@ -2302,8 +2300,8 @@ end subroutine int_spec_vol_dp_generic_pcm
 !! pressure across layers, which are required for calculating the finite-volume
 !! form pressure accelerations in a non-Boussinesq model.  There are essentially
 !! no free assumptions, apart from the use of Boole's rule quadrature to do the integrals.
-subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, bxHface, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, &
-                                       dP_neglect, bathyP_a, EOS, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, P_surf_a, &
+subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, bxHface, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, dP_neglect, &
+                                       bathyP_a, EOS, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, P_surf_a, &
                                        MassWghtInterp, MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
