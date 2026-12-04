@@ -240,13 +240,15 @@ end subroutine record_PF_vgrid_consts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, &
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxHface, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, &
                                        sal_opts, SAL_CSp, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
                                        e_tide_sal_a, pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                                   !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                                   !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(MOM_domain_type),                    pointer, intent(in) :: Domain !< The ocean model domain,
@@ -283,7 +285,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   type(RealArray_t),                          intent(inout) :: eta_a !< The total column mass used to calculate
                                                                  !! PFu and PFv [H ~> kg m-2].
   ! Local variables
-  type(Box_t) :: bxH0_sk ! Iteration box [is:ie, js:je, ks+1:ke]
+  type(Box_t) :: bxHintI ! Interior interfaces, [is:ie, js:je, ks+1:ke]
   real, dimension(:,:), contiguous, pointer :: bathyT ! Gcore%bathyT viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: meanSL ! Gcore%meanSL viewed as an array [Z ~> m]
   real, dimension(:,:), contiguous, pointer :: IdxCu ! Gcore%IdxCu viewed as an array [L-1 ~> m-1]
@@ -364,7 +366,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   nkmb=vgrid%nk_rho_varies
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
   EOSdom(1) = Isq - (h_a%lb(1)-1) ;  EOSdom(2) = bxH0%idxE(1)+1 - (h_a%lb(1)-1)
-  bxH0_sk = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
+  bxHintI = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
 
   call h_a%view(h)
   call Gcore%bathyT%view(bathyT)
@@ -398,35 +400,35 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   dp_neglect = vgrid%g_Earth * vgrid%H_to_RZ * vgrid%H_subroundoff
   do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
     alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
-  do concurrent (k=bxH0_sk%idxS(3):bxH0_sk%idxE(3))
+  do concurrent (k=bxHintI%idxS(3):bxHintI%idxE(3))
     dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
   if (use_p_atm) then
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       p(i,j,1) = p_atm(i,j) ; enddo
   else
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       p(i,j,1) = 0.0 ; enddo
   endif
-  do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-    do k=1,nz ; do concurrent (i=Isq:Ieq+1)
+  do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+    do k=1,nz ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
     p(i,j,K+1) = p(i,j,K) + vgrid%g_Earth * vgrid%H_to_RZ * h(i,j,k)
   enddo ; enddo ; enddo
 
   if (eta_a%associated()) then
     Pa_to_H = 1.0 / (vgrid%g_Earth * vgrid%H_to_RZ)
     if (use_p_atm) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         eta(i,j) = (p(i,j,nz+1) - p_atm(i,j)) * Pa_to_H ! eta has the same units as h.
       enddo
     else
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         eta(i,j) = p(i,j,nz+1) * Pa_to_H ! eta has the same units as h.
       enddo
     endif
   endif
 
-  do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+  do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
     geopot_bot(i,j) = -vgrid%g_Earth * bathyT(i,j)
   enddo
 
@@ -434,7 +436,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   if (CS%calculate_SAL) then
     !   Determine the sea surface height anomalies, to enable the calculation
     ! of self-attraction and loading.
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       SSH(i,j) = min(-bathyT(i,j) - meanSL(i,j), 0.0)
     enddo
     if (use_EOS) then
@@ -442,26 +444,26 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
                                   intp_dza_a, intx_dza_a, inty_dza_a, halo_size=1, bathyP_a=bathyP_a, &
                                   P_surf_a=P_surf_a, dP_tiny=0.0, MassWghtInterp=0, MassWghtInterpVanOnly=.false., &
                                   p_nv=0.0)
-      do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-        do k=1,nz ; do concurrent (i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+        do k=1,nz ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         SSH(i,j) = SSH(i,j) + I_gEarth * dz_geo(i,j,k)
       enddo ; enddo ; enddo
     else
-      do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-        do k=1,nz ; do concurrent (i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+        do k=1,nz ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         SSH(i,j) = SSH(i,j) + vgrid%H_to_RZ * h(i,j,k) * alpha_Lay(k)
       enddo ; enddo ; enddo
     endif
 
-    call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    call calc_SAL(bxH0, bxQ0, bxHface, SSH_a, e_sal_a, sal_opts, SAL_CSp, Domain, tmp_scale=Z_to_m)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       geopot_bot(i,j) = geopot_bot(i,j) - vgrid%g_Earth*e_sal(i,j)
     enddo
   endif
 
   ! Calculate and add the tidal geopotential anomaly.
   if (CS%tides) then
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       geopot_bot(i,j) = geopot_bot(i,j) - vgrid%g_Earth*(e_tide_eq(i,j) + e_tide_sal(i,j))
     enddo
   endif
@@ -478,7 +480,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
       call tv_tmp_a%S_a%allocView(S_tmp, lb=[h_a%lb(1),h_a%lb(2),1], ub=[h_a%ub(1),h_a%ub(2),nz])
       T_use => T_tmp ; S_use => S_tmp
       tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
-      do concurrent (i=Isq:Ieq+1)
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
@@ -498,33 +500,33 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
     else
       T_use => T ; S_use => S
       tv_use => tv_a
-      do concurrent (i=Isq:Ieq+1)
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         p_ref(i) = 0 ; enddo
     endif
     !$OMP parallel do default(shared) private(rho_in_situ)
     do k=1,nz ; do j=Jsq,Jeq+1
       call calculate_density(T_use(:,j,k), S_use(:,j,k), p_ref, rho_in_situ, &
                              tv_a%eqn_of_state, EOSdom)
-      do concurrent (i=Isq:Ieq+1)
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         alpha_star(i,j,k) = 1.0 / rho_in_situ(i) ; enddo
     enddo ; enddo
   endif                                               ! use_EOS
 
   if (use_EOS) then
-    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-      do concurrent (i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,nz) = geopot_bot(i,j) + p(i,j,nz+1) * alpha_star(i,j,nz)
       enddo
-      do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
+      do k=nz-1,1,-1 ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,k) = M(i,j,k+1) + p(i,j,K+1) * (alpha_star(i,j,k) - alpha_star(i,j,k+1))
       enddo ; enddo
     enddo
   else ! not use_EOS
-    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-      do concurrent (i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,nz) = geopot_bot(i,j) + p(i,j,nz+1) * alpha_Lay(nz)
       enddo
-      do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
+      do k=nz-1,1,-1 ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,k) = M(i,j,k+1) + p(i,j,K+1) * dalpha_int(K+1)
       enddo ; enddo
     enddo
@@ -532,10 +534,11 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   if (CS%GFS_scale < 1.0) then
     ! Adjust the Montgomery potential to make this a reduced gravity model.
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       dM(i,j) = (CS%GFS_scale - 1.0) * M(i,j,1)
     enddo
-    do concurrent (k=1:nz, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                   i=bxHface%idxS(1):bxHface%idxE(1))
       M(i,j,k) = M(i,j,k) + dM(i,j)
     enddo
 
@@ -558,7 +561,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   ! Note that ddM/dPb = alpha_star(i,j,1)
   if (pbce_a%associated()) then
-    call Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
+    call Set_pbce_nonBouss(bxH0, bxQ0, bxHface, p_a, tv_use, vgrid, CS%GFS_scale, pbce_a, alpha_star_a)
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -566,7 +569,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
   if (use_EOS) then
     !$OMP parallel do default(shared) private(dp_star,PFu_bc,PFv_bc)
     do k=1,nz
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         dp_star(i,j) = (p(i,j,K+1) - p(i,j,K)) + dp_neglect
       enddo
       do j=js,je ; do I=Isq,Ieq
@@ -598,7 +601,7 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcor
 
   call tv_tmp_a%free()
   call p_a%free() ; call alpha_star_a%free() ; call dz_geo_a%free() ; call SSH_a%free()
-  call bxH0_sk%free()
+  call bxHintI%free()
 end subroutine PressureForce_Mont_nonBouss
 
 !> \brief Boussinesq Montgomery-potential form of pressure gradient
@@ -608,12 +611,14 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, CS, PFu_bc_diag_a, &
+subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxHface, h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, CS, PFu_bc_diag_a, &
                                     PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness [H ~> m].
@@ -739,26 +744,26 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   I_Rho0 = 1.0/CS%Rho0
   G_Rho0 = vgrid%g_Earth / vgrid%Rho0
 
-  do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+  do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
     e(i,j,nz+1) = -bathyT(i,j)
   enddo
 
   ! Calculate and add the self-attraction and loading geopotential anomaly.
   if (CS%calculate_SAL) then
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       e(i,j,nz+1) = e(i,j,nz+1) - e_sal(i,j)
     enddo
   endif
 
   ! Calculate and add the tidal geopotential anomaly.
   if (CS%tides) then
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       e(i,j,nz+1) = e(i,j,nz+1) - (e_tide_eq(i,j) + e_tide_sal(i,j))
     enddo
   endif
 
-  do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-    do k=nz,1,-1 ; do concurrent (i=Isq:Ieq+1)
+  do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+    do k=nz,1,-1 ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
     e(i,j,K) = e(i,j,K+1) + h(i,j,k)*vgrid%H_to_Z
   enddo ; enddo ; enddo
 
@@ -776,7 +781,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
       T_use => T_tmp ; S_use => S_tmp
       tv_tmp_a%eqn_of_state => tv_a%eqn_of_state
 
-      do concurrent (i=Isq:Ieq+1)
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         p_ref(i) = tv_a%P_Ref ; enddo
       !$OMP parallel do default(shared) private(Rho_cv_BL)
       do j=Jsq,Jeq+1
@@ -797,7 +802,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
     else
       T_use => T ; S_use => S
       tv_use => tv_a
-      do concurrent (i=Isq:Ieq+1)
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         p_ref(i) = 0.0 ; enddo
     endif
 
@@ -807,36 +812,36 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
     do k=1,nz ; do j=Jsq,Jeq+1
       call calculate_density(T_use(:,j,k), S_use(:,j,k), p_ref, rho_star(:,j,k), &
                              tv_a%eqn_of_state, EOSdom)
-      do concurrent (i=Isq:Ieq+1)
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         rho_star(i,j,k) = G_Rho0*rho_star(i,j,k) ; enddo
     enddo ; enddo
   endif                                               ! use_EOS
 
 !    Here the layer Montgomery potentials, M, are calculated.
   if (use_EOS) then
-    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-      do concurrent (i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,1) = CS%GFS_scale * (rho_star(i,j,1) * e(i,j,1))
         if (use_p_atm) M(i,j,1) = M(i,j,1) + p_atm(i,j) * I_Rho0
       enddo
-      do k=2,nz ; do concurrent (i=Isq:Ieq+1)
+      do k=2,nz ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,k) = M(i,j,k-1) + (rho_star(i,j,k) - rho_star(i,j,k-1)) * e(i,j,K)
       enddo ; enddo
     enddo
   else ! not use_EOS
-    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-      do concurrent (i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,1) = g_prime(1) * e(i,j,1)
         if (use_p_atm) M(i,j,1) = M(i,j,1) + p_atm(i,j) * I_Rho0
       enddo
-      do k=2,nz ; do concurrent (i=Isq:Ieq+1)
+      do k=2,nz ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         M(i,j,k) = M(i,j,k-1) + g_prime(K) * e(i,j,K)
       enddo ; enddo
     enddo
   endif ! use_EOS
 
   if (pbce_a%associated()) then
-    call Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_use, Gcore, vgrid, CS%Rho0, CS%GFS_scale, pbce_a, rho_star_a, 1)
+    call Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_use, Gcore, vgrid, CS%Rho0, CS%GFS_scale, pbce_a, rho_star_a, 1)
   endif
 
 !    Calculate the pressure force. On a Cartesian grid,
@@ -844,7 +849,7 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
   if (use_EOS) then
     !$OMP parallel do default(shared) private(h_star,PFu_bc,PFv_bc)
     do k=1,nz
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         h_star(i,j) = (e(i,j,K) - e(i,j,K+1)) + dz_neglect
       enddo
       do j=js,je ; do I=Isq,Ieq
@@ -877,16 +882,16 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, h_a, tv_a, PFu_a, PFv_a, Gcore, 
     ! eta is the sea surface height relative to a time-invariant geoid, for
     ! comparison with what is used for eta in btstep.  See how e was calculated
     ! about 200 lines above.
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       eta(i,j) = e(i,j,1)*vgrid%Z_to_H
     enddo
     if (CS%tides) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         eta(i,j) = eta(i,j) + (e_tide_eq(i,j)+e_tide_sal(i,j))*vgrid%Z_to_H
       enddo
     endif
     if (CS%calculate_SAL) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         eta(i,j) = eta(i,j) + e_sal(i,j)*vgrid%Z_to_H
       enddo
     endif
@@ -899,11 +904,13 @@ end subroutine PressureForce_Mont_Bouss
 !> The Fortran-only work the Montgomery forms need done before them: checks that the module is
 !! initialized and that the equation of state is supported, the self-attraction and loading
 !! geopotential anomaly (PressureForce_Mont_Bouss only), and the tidal geopotential anomalies.
-subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
+subroutine PressureForce_Mont_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS, e_sal, e_tide_eq, e_tide_sal)
   type(Box_t),                               intent(in)    :: bxH0 !< The h-point box of the whole column,
                                                                    !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                               intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
                                                                    !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                               intent(in)    :: bxHface !< h-points on both sides of the u and v faces,
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(ocean_grid_type),                     intent(in)    :: G   !< Ocean grid structure.
   type(verticalGrid_type),                   intent(in)    :: GV  !< Vertical grid structure.
   type(unit_scale_type),                     intent(in)    :: US  !< A dimensional unit scaling type
@@ -957,7 +964,7 @@ subroutine PressureForce_Mont_pre(bxH0, bxQ0, h, tv, G, GV, US, CS, e_sal, e_tid
         enddo ; enddo
       enddo
       call e_sal_a%alloc(lb=LBOUND(e_sal), ub=UBOUND(e_sal), source=e_sal)
-      call calc_SAL(bxH0, bxQ0, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
+      call calc_SAL(bxH0, bxQ0, bxHface, SSH_a, e_sal_a, CS%SAL_CSp%SAL_scalar_CS, CS%SAL_CSp, G%Domain, &
                     tmp_scale=US%Z_to_m)
       call e_sal_a%copy2F(e_sal)
       call e_sal_a%free()
@@ -1007,11 +1014,13 @@ end subroutine PressureForce_Mont_post
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the free surface height.
-subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, nkblock)
+subroutine Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, nkblock)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                    intent(in)  :: e_a !< Interface height [Z ~> m].
@@ -1054,6 +1063,8 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
                              ! in roundoff and can be neglected [Z ~> m].
   integer :: EOSdom(3,2)     ! The computational domain for the equation of state
   integer :: Isq, Ieq, Jsq, Jeq, nz, i, j, k, kstart, kend, kk
+  type(Box_t) :: bxHfaceBlk ! h-points on both sides of the u and v faces in one block of layers,
+                            ! [Isq:Ieq+1, Jsq:Jeq+1, kstart:kend]
 
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
 
@@ -1071,14 +1082,14 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
 
   if (use_EOS) then
     if (rho_star_a%associated()) then
-      do concurrent (j=Jsq:Jeq+1)
-        do concurrent (i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2))
+        do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
           Ihtot(i,j) = vgrid%H_to_Z / ((e(i,j,1) - e(i,j,nz+1)) + dz_neglect)
           pbce(i,j,1) = GFS_scale * rho_star(i,j,1) * vgrid%H_to_Z
         enddo
 
         do k=2,nz
-          do concurrent (i=Isq:Ieq+1)
+          do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
             pbce(i,j,k) = pbce(i,j,k-1) + (rho_star(i,j,k) - rho_star(i,j,k-1)) &
                 * ((e(i,j,K) - e(i,j,nz+1)) * Ihtot(i,j))
           enddo
@@ -1091,7 +1102,7 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
 
       EOSdom(1,:) = [Isq - (e_a%lb(1)-1), bxH0%idxE(1)+1 - (e_a%lb(1)-1)]
       EOSdom(2,:) = [Jsq - (e_a%lb(2)-1), bxH0%idxE(2)+1 - (e_a%lb(2)-1)]
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         Ihtot(i,j) = vgrid%H_to_Z / ((e(i,j,1) - e(i,j,nz+1)) + dz_neglect)
         press(i,j,1) = -Rho0xG * (e(i,j,1) - meanSL(i,j))
       enddo
@@ -1099,14 +1110,18 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
       call calculate_density(T(:,:,1), S(:,:,1), press(:,:,1), rho_in_situ, &
                              tv_a%eqn_of_state, EOSdom(1:2,:))
 
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         pbce(i,j,1) = G_Rho0 * (GFS_scale * rho_in_situ(i,j)) * vgrid%H_to_Z
       enddo
 
       EOSdom(3,1) = 1
+      call bxHfaceBlk%safe_alloc(ndims=3)
       do kstart=2,nz,nkblock
         kend = min(kstart+nkblock-1, nz)
-        do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+        call bxHfaceBlk%set(idxS=[bxHface%idxS(1),bxHface%idxS(2),kstart], &
+                            idxE=[bxHface%idxE(1),bxHface%idxE(2),kend])
+        do concurrent (k=bxHfaceBlk%idxS(3):bxHfaceBlk%idxE(3), j=bxHfaceBlk%idxS(2):bxHfaceBlk%idxE(2), &
+                       i=bxHfaceBlk%idxS(1):bxHfaceBlk%idxE(1))
           kk=k-kstart+1
           press(i,j,kk) = -Rho0xG * (e(i,j,K) - meanSL(i,j))
           T_int(i,j,kk) = 0.5 * (T(i,j,k-1) + T(i,j,k))
@@ -1116,8 +1131,8 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
         call calculate_density_derivs(T_int, S_int, press, dR_dT, dR_dS, &
                                       tv_a%eqn_of_state, EOSdom)
 
-        do concurrent(j=Jsq:Jeq+1)
-          do k=kstart,kend ; do concurrent (i=Isq:Ieq+1)
+        do concurrent (j=bxHface%idxS(2):bxHface%idxE(2))
+          do k=kstart,kend ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
           kk=k-kstart+1
           pbce(i,j,k) = pbce(i,j,k-1) + G_Rho0 * &
              ((e(i,j,K) - e(i,j,nz+1)) * Ihtot(i,j)) * &
@@ -1126,15 +1141,16 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, 
           enddo ; enddo
         enddo
       enddo
+      call bxHfaceBlk%free()
     endif
   else
-    do concurrent (j=Jsq:Jeq+1)
-      do concurrent (i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         Ihtot(i,j) = 1.0 / ((e(i,j,1) - e(i,j,nz+1)) + dz_neglect)
         pbce(i,j,1) = g_prime(1) * vgrid%H_to_Z
       enddo
       do k=2,nz
-        do concurrent (i=Isq:Ieq+1)
+        do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
           pbce(i,j,k) = pbce(i,j,k-1) + (g_prime(K) * vgrid%H_to_Z) &
               * ((e(i,j,K) - e(i,j,nz+1)) * Ihtot(i,j))
         enddo
@@ -1145,11 +1161,13 @@ end subroutine Set_pbce_Bouss
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the column mass.
-subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
+subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHface, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                               !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
   type(RealArray_t),                    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
   type(PressureForce_tv_type),          intent(in)  :: tv_a !< Thermodynamic variables
@@ -1162,7 +1180,7 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
   type(RealArray_t),                    intent(in)  :: alpha_star_a !< The layer specific volumes
                                                           !! (maybe compressibility compensated) [R-1 ~> m3 kg-1].
   ! Local variables
-  type(Box_t) :: bxH0_sk ! Iteration box [is:ie, js:je, ks+1:ke]
+  type(Box_t) :: bxHintI ! Interior interfaces, [is:ie, js:je, ks+1:ke]
   real, dimension(:), contiguous, pointer :: Rlay ! vgrid%Rlay_a viewed as an array [R ~> kg m-3]
   real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: &
     dpbce, &      !   A barotropic correction to the pbce to enable the use of
@@ -1192,7 +1210,7 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2) ; nz = bxH0%idxE(3)
   EOSdom(1) = Isq - (p_a%lb(1)-1) ;  EOSdom(2) = bxH0%idxE(1)+1 - (p_a%lb(1)-1)
-  bxH0_sk = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
+  bxHintI = bxH0%growBy(lo=[0,0,-1], hi=[0,0,0])
 
   use_EOS = associated(tv_a%eqn_of_state)
   nullify(T, S)
@@ -1209,12 +1227,12 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
   if (use_EOS) then
     if (alpha_star_a%associated()) then
-      do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-        do concurrent (i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+        do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
           C_htot(i,j) = dP_dH / ((p(i,j,nz+1)-p(i,j,1)) + dp_neglect)
           pbce(i,j,nz) = dP_dH * alpha_star(i,j,nz)
         enddo
-        do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
+        do k=nz-1,1,-1 ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
           pbce(i,j,k) = pbce(i,j,k+1) + ((p(i,j,K+1)-p(i,j,1)) * C_htot(i,j)) * &
               (alpha_star(i,j,k) - alpha_star(i,j,k+1))
         enddo ; enddo
@@ -1224,19 +1242,19 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
       do j=Jsq,Jeq+1
         call calculate_density(T(:,j,nz), S(:,j,nz), p(:,j,nz+1), rho_in_situ, &
                                tv_a%eqn_of_state, EOSdom)
-        do concurrent (i=Isq:Ieq+1)
+        do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
           C_htot(i,j) = dP_dH / ((p(i,j,nz+1)-p(i,j,1)) + dp_neglect)
           pbce(i,j,nz) = dP_dH / (rho_in_situ(i))
         enddo
         do k=nz-1,1,-1
-          do concurrent (i=Isq:Ieq+1)
+          do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
             T_int(i) = 0.5*(T(i,j,k)+T(i,j,k+1))
             S_int(i) = 0.5*(S(i,j,k)+S(i,j,k+1))
           enddo
           call calculate_density(T_int, S_int, p(:,j,k+1), rho_in_situ, tv_a%eqn_of_state, EOSdom)
           call calculate_density_derivs(T_int, S_int, p(:,j,k+1), dR_dT, dR_dS, &
                                         tv_a%eqn_of_state, EOSdom)
-          do concurrent (i=Isq:Ieq+1)
+          do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
             pbce(i,j,k) = pbce(i,j,k+1) + ((p(i,j,K+1)-p(i,j,1))*C_htot(i,j)) *  &
                 ((dR_dT(i)*(T(i,j,k+1)-T(i,j,k)) + &
                   dR_dS(i)*(S(i,j,k+1)-S(i,j,k))) / (rho_in_situ(i)**2))
@@ -1248,15 +1266,15 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
     do concurrent (k=bxH0%idxS(3):bxH0%idxE(3))
       alpha_Lay(k) = 1.0 / (Rlay(k)) ; enddo
-    do concurrent (k=bxH0_sk%idxS(3):bxH0_sk%idxE(3))
+    do concurrent (k=bxHintI%idxS(3):bxHintI%idxE(3))
       dalpha_int(K) = alpha_Lay(k-1) - alpha_Lay(k) ; enddo
 
-    do concurrent (j=Jsq:Jeq+1) DO_LOCALITY(local(k))
-      do concurrent (i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2)) DO_LOCALITY(local(k))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         C_htot(i,j) = dP_dH / ((p(i,j,nz+1)-p(i,j,1)) + dp_neglect)
         pbce(i,j,nz) = dP_dH * alpha_Lay(nz)
       enddo
-      do k=nz-1,1,-1 ; do concurrent (i=Isq:Ieq+1)
+      do k=nz-1,1,-1 ; do concurrent (i=bxHface%idxS(1):bxHface%idxE(1))
         pbce(i,j,k) = pbce(i,j,k+1) + ((p(i,j,K+1)-p(i,j,1))*C_htot(i,j)) * dalpha_int(K+1)
       enddo ; enddo
     enddo
@@ -1264,15 +1282,16 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, p_a, tv_a, vgrid, GFS_scale, pbce_a, al
 
   if (GFS_scale < 1.0) then
     ! Adjust the Montgomery potential to make this a reduced gravity model.
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       dpbce(i,j) = (GFS_scale - 1.0) * pbce(i,j,1)
     enddo
-    do concurrent (k=1:nz, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                   i=bxHface%idxS(1):bxHface%idxE(1))
       pbce(i,j,k) = pbce(i,j,k) + dpbce(i,j)
     enddo
   endif
 
-  call bxH0_sk%free()
+  call bxHintI%free()
 end subroutine Set_pbce_nonBouss
 
 !> Initialize the Montgomery-potential form of PGF control structure

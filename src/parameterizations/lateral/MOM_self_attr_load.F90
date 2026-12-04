@@ -100,10 +100,12 @@ contains
 !! The input field can be either SSH [Z ~> m] or total bottom pressure [R L2 T-2 ~> Pa].  If total bottom pressure is
 !! used, bottom pressure anomaly is first calculated by subtracting a reference bottom pressure from an input file.
 !! The output field is expressed as geopotential height anomaly, and therefore has the unit of [Z ~> m].
-subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scale)
+subroutine calc_SAL(bxH0, bxQ0, bxHface, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scale)
   type(Box_t),         intent(in)    :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)    :: bxQ0 !< The B-grid-index box of the whole column,
                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)    :: bxHface !< h-points on both sides of the u and v faces,
+                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),   intent(in)    :: eta_a     !< The sea surface height anomaly from
               !! a time-mean geoid or total bottom pressure [Z ~> m] or [R L2 T-2 ~> Pa].
   type(RealArray_t),   intent(inout) :: eta_sal_a !< The geopotential height anomaly from
@@ -134,15 +136,16 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
   if (sal_opts%pbot_ref%associated()) call sal_opts%pbot_ref%view(pbot_ref)
   Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
 
-  if (sal_opts%use_bpa) then ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+  if (sal_opts%use_bpa) then ; do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), &
+                                              i=bxHface%idxS(1):bxHface%idxE(1))
     bpa(i,j) = eta(i,j) - pbot_ref(i,j)
-  enddo ; else ; do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+  enddo ; else ; do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
     bpa(i,j) = eta(i,j)
   enddo ; endif
 
   ! use the scalar approximation and/or iterative tidal SAL
   if (sal_opts%use_sal_scalar .or. sal_opts%use_tidal_sal_prev) then
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       eta_sal(i,j) = sal_opts%linear_scaling * bpa(i,j)
     enddo
 
@@ -151,7 +154,7 @@ subroutine calc_SAL(bxH0, bxQ0, eta_a, eta_sal_a, sal_opts, CS, Domain, tmp_scal
     call calc_SAL_sht(bxH0, bpa_a, eta_sal_a, CS, Domain, tmp_scale=tmp_scale)
 
   else
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       eta_sal(i,j) = 0.0
     enddo
   endif

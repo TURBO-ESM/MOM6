@@ -149,6 +149,7 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   real, dimension(:,:,:), pointer :: view3d ! A 3-d view of an output container
   type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
   type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
+  type(Box_t) :: bxHface ! h-points on both sides of the u and v faces, [IscB:IecB+1, JscB:JecB+1, 1:1]
   real    :: dz_neglect_val ! dz_neglect, or 0 if it is absent [Z ~> m]
   integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
   logical :: MassWghtInterpVanOnly_val ! MassWghtInterpVanOnly, or false if it is absent
@@ -169,6 +170,7 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
   call bxH0%set(idxS=[HI%isc,HI%jsc,1], idxE=[HI%iec,HI%jec,1])
   call bxQ0%set(idxS=[HI%IscB,HI%JscB,1], idxE=[HI%IecB,HI%JecB,1])
+  bxHface = bxQ0%growBy(lo=[0,0,0], hi=[1,1,0])
   call T_a%alloc(lb=[LBOUND(T),1], ub=[UBOUND(T),1], source=reshape(T, [SHAPE(T),1]))
   call S_a%alloc(lb=[LBOUND(S),1], ub=[UBOUND(S),1], source=reshape(S, [SHAPE(S),1]))
   call e_a%alloc(lb=[LBOUND(z_t),1], ub=[UBOUND(z_t),2], source=reshape([z_t, z_b], [SHAPE(z_t),2]))
@@ -183,7 +185,7 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   if (present(SSH)) call SSH_a%alloc(lb=LBOUND(SSH), ub=UBOUND(SSH), source=SSH)
   if (present(Z_0p)) call Z_0p_a%alloc(lb=LBOUND(Z_0p), ub=UBOUND(Z_0p), source=Z_0p)
 
-  call int_density_dz_TR(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, intx_dpa_a, &
+  call int_density_dz_TR(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, intx_dpa_a, &
                          inty_dpa_a, bathyT_a, SSH_a, dz_neglect_val, MassWghtInterp_val, Z_0p_a, &
                          MassWghtInterpVanOnly_val, h_nv_val)
 
@@ -194,16 +196,18 @@ subroutine int_density_dz(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, EOS, US, dpa,
   call T_a%free() ; call S_a%free() ; call e_a%free() ; call dpa_a%free()
   call intz_dpa_a%free() ; call intx_dpa_a%free() ; call inty_dpa_a%free()
   call bathyT_a%free() ; call SSH_a%free() ; call Z_0p_a%free()
-  call bxH0%free() ; call bxQ0%free()
+  call bxH0%free() ; call bxQ0%free() ; call bxHface%free()
 
 end subroutine int_density_dz
 
 !> The implementation of int_density_dz, for layers kstart to kend of array containers.
-subroutine int_density_dz_TR(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+subroutine int_density_dz_TR(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
                              intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a, &
                              MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
@@ -238,12 +242,12 @@ subroutine int_density_dz_TR(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS
   type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
 
   if (EOS_quadrature(EOS)) then
-    call int_density_dz_generic_pcm(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+    call int_density_dz_generic_pcm(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
                                     intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                     use_inaccurate_form=.false., Z_0p_a=Z_0p_a, &
                                     MassWghtInterpVanOnly=MassWghtInterpVanOnly, h_nv=h_nv)
   else
-    call analytic_int_density_dz(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
+    call analytic_int_density_dz(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, intz_dpa_a, &
                                  intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, Z_0p_a=Z_0p_a)
   endif
 
@@ -252,11 +256,13 @@ end subroutine int_density_dz_TR
 
 !> Calculates (by numerical quadrature) integrals of pressure anomalies across layers, which
 !! are required for calculating the finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_generic_pcm(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+subroutine int_density_dz_generic_pcm(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
                                       intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                       use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a  !< Potential temperature of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_a  !< Salinity of the layer [S ~> ppt]
   type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
@@ -375,7 +381,7 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0,
 
     GxRho = G_e * rho_0
     if (Z_0p_a%associated()) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         z0pres(i,j) = Z_0p(i,j)
       enddo
     else
@@ -410,7 +416,7 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0,
         call calculate_density(T5, S5, p5, r5, EOS, EOSdom_h5)
       endif
 
-      do concurrent (i=Isq:Ieq+1) DO_LOCALITY(local(rho_anom, dz))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1)) DO_LOCALITY(local(rho_anom, dz))
         ! Use Boole's rule to estimate the pressure anomaly change.
         rho_anom = C1_90*(7.0*(r5(i*5+1)+r5(i*5+5)) + 32.0*(r5(i*5+2)+r5(i*5+4)) + 12.0*r5(i*5+3))
         if (.not.use_rho_ref) rho_anom = rho_anom - rho_ref
@@ -471,7 +477,7 @@ subroutine int_density_dz_generic_pcm(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0,
         call calculate_density(T15, S15, p15, r15, EOS, EOSdom_q15)
       endif
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intz, m))
+      do concurrent (I=bxQ0%idxS(1):bxQ0%idxE(1)) DO_LOCALITY(local(pos, intz, m))
         intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
         ! Use Boole's rule to estimate the pressure anomaly change.
         if (use_rho_ref) then
@@ -571,12 +577,14 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
+subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
                                       G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
                                       intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
                                       MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
   type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
@@ -649,7 +657,7 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
 
   GxRho = G_e * rho_0
   if (Z_0p_a%associated()) then
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
       z0pres(i,j) = Z_0p(i,j)
     enddo
   else
@@ -675,7 +683,8 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
   endif
   ! 1. Compute vertical integrals
   ni_block = Ieq+1-Isq+1 ; nj_block = Jeq+1-Jsq+1
-  call generic_plm_update_dpa(bxH0, bxQ0, ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+  call generic_plm_update_dpa(bxH0, bxQ0, bxHface, &
+                              ni_block, nj_block, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                               z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
                               use_covarTS, use_varS, rho_ref, EOS)
 
@@ -704,11 +713,14 @@ end subroutine int_density_dz_generic_plm
 
 !> Computes the vertical (in-layer) integral of the pressure anomaly for a PLM reconstruction by
 !! 5-point Boole's-rule quadrature, filling dpa and optionally its vertical integral intz_dpa.
-subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+subroutine generic_plm_update_dpa(bxH0, bxQ0, bxHface, &
+                                  niblock, njblock, kstart, kend, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
                                   z0pres_a, dpa_a, intz_dpa_a, GxRho, G_e, use_rho_ref, use_stanley_eos, use_varT, &
                                   use_covarTS, use_varS, rho_ref, EOS)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   integer,              intent(in)  :: niblock !< Number of columns per block in the i-direction
   integer,              intent(in)  :: njblock !< Number of columns per block in the j-direction
   integer,              intent(in)  :: kstart !< The index of the first layer to integrate over
@@ -797,7 +809,8 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
     jend = Jeq+1
     iend = Ieq+1
 
-    do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+    do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                   i=bxHface%idxS(1):bxHface%idxE(1))
       ii = i-istart+1 ; jj = j-jstart+1
       dz = e(i,j,K) - e(i,j,K+1)
       do n=1,5
@@ -825,7 +838,8 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
         call calculate_density(T5, S5, p5, r5, EOS, EOSdom_h5, rho_ref=rho_ref)
       else
         call calculate_density(T5, S5, p5, r5, EOS, EOSdom_h5)
-        do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+        do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                       i=bxHface%idxS(1):bxHface%idxE(1))
           do n=1,5
           ii = i-istart+1 ; jj = j-jstart+1
           u5((ii-1)*5+n,jj,k) = r5((ii-1)*5+n,jj,k) - rho_ref
@@ -835,7 +849,8 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
     endif
 
     if (use_rho_ref) then
-      do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                     i=bxHface%idxS(1):bxHface%idxE(1))
         ii = i-istart+1 ; jj = j-jstart+1
         dz = e(i,j,K) - e(i,j,K+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
@@ -851,7 +866,8 @@ subroutine generic_plm_update_dpa(bxH0, bxQ0, niblock, njblock, kstart, kend, tv
         endif
       enddo
     else
-      do concurrent (k=kstart:kend, j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                     i=bxHface%idxS(1):bxHface%idxE(1))
         ii = i-istart+1 ; jj = j-jstart+1
         dz = e(i,j,K) - e(i,j,K+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
@@ -1361,11 +1377,13 @@ end subroutine generic_plm_update_inty_dpa
 
 !> Compute pressure gradient force integrals for layer "k" and the case where T and S
 !! are parabolic profiles
-subroutine int_density_dz_generic_ppm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
+subroutine int_density_dz_generic_ppm(bxH0, bxQ0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, rho_0, &
                                       G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
                                       intx_dpa_a, inty_dpa_a, MassWghtInterp, Z_0p_a, MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
   type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
   type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
@@ -1514,7 +1532,7 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
 
     GxRho = G_e * rho_0
     if (Z_0p_a%associated()) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         z0pres(i,j) = Z_0p(i,j)
       enddo
     else
@@ -1589,7 +1607,7 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
         call calculate_density(T5, S5, p5, r5, EOS, EOSdom_h5, rho_ref=rho_ref)
       endif
 
-      do concurrent (i=Isq:Ieq+1) DO_LOCALITY(local(dz, rho_anom))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1)) DO_LOCALITY(local(dz, rho_anom))
         dz = e(i,j,K) - e(i,j,K+1)
         ! Use Boole's rule to estimate the pressure anomaly change.
         rho_anom = C1_90*(7.0*(r5(i*5+1)+r5(i*5+5)) + 32.0*(r5(i*5+2)+r5(i*5+4)) + 12.0*r5(i*5+3))
@@ -1699,7 +1717,7 @@ subroutine int_density_dz_generic_ppm(bxH0, bxQ0, tv_a, T_t_a, T_b_a, S_t_a, S_b
         call calculate_density(T15, S15, p15, r15, EOS, EOSdom_q15, rho_ref=rho_ref)
       endif
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intz, m))
+      do concurrent (I=bxQ0%idxS(1):bxQ0%idxE(1)) DO_LOCALITY(local(pos, intz, m))
         do m=2,4
           pos = i*15+(m-2)*5
           ! Use Boole's rule to estimate the pressure anomaly change.
@@ -2199,7 +2217,7 @@ subroutine int_spec_vol_dp_generic_pcm(bxH0, bxQ0, T_a, S_a, p_a, alpha_ref, EOS
       call calculate_spec_vol(T15(15*Isq+1:), S15(15*Isq+1:), p15(15*Isq+1:), &
                               a15(15*Isq+1:), EOS, EOSdom_q15, spv_ref=alpha_ref)
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intp, m))
+      do concurrent (I=bxQ0%idxS(1):bxQ0%idxE(1)) DO_LOCALITY(local(pos, intp, m))
         intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
         ! Use Boole's rule to estimate the interface height anomaly change.
         do m=2,4
@@ -2284,11 +2302,13 @@ end subroutine int_spec_vol_dp_generic_pcm
 !! pressure across layers, which are required for calculating the finite-volume
 !! form pressure accelerations in a non-Boussinesq model.  There are essentially
 !! no free assumptions, apart from the use of Boole's rule quadrature to do the integrals.
-subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, &
+subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, bxHface, T_t_a, T_b_a, S_t_a, S_b_a, p_a, alpha_ref, &
                                        dP_neglect, bathyP_a, EOS, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, P_surf_a, &
                                        MassWghtInterp, MassWghtInterpVanOnly, p_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_t_a  !< Potential temperature at the top of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: T_b_a  !< Potential temperature at the bottom of the layer [C ~> degC]
   type(RealArray_t),    intent(in)  :: S_t_a  !< Salinity at the top the layer [S ~> ppt]
@@ -2436,7 +2456,7 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, T_t_a, T_b_a, S_t_a, S_b_a, p
         enddo
       enddo
       call calculate_spec_vol(T5, S5, p5, a5, EOS, EOSdom_h5, spv_ref=alpha_ref)
-      do concurrent (i=Isq:Ieq+1) DO_LOCALITY(local(dp, alpha_anom))
+      do concurrent (i=bxHface%idxS(1):bxHface%idxE(1)) DO_LOCALITY(local(dp, alpha_anom))
         ! Use Boole's rule to estimate the interface height anomaly change.
         dp = p_b(i,j) - p_t(i,j)
         alpha_anom = C1_90*((7.0*(a5(i*5+1)+a5(i*5+5)) + 32.0*(a5(i*5+2)+a5(i*5+4))) + 12.0*a5(i*5+3))
@@ -2505,7 +2525,7 @@ subroutine int_spec_vol_dp_generic_plm(bxH0, bxQ0, T_t_a, T_b_a, S_t_a, S_b_a, p
 
       call calculate_spec_vol(T15, S15, p15, a15, EOS, EOSdom_q15, spv_ref=alpha_ref)
 
-      do concurrent (I=Isq:Ieq) DO_LOCALITY(local(pos, intp, m))
+      do concurrent (I=bxQ0%idxS(1):bxQ0%idxE(1)) DO_LOCALITY(local(pos, intp, m))
         intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
         do m=2,4
           ! Use Boole's rule to estimate the interface height anomaly change.

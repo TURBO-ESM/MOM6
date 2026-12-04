@@ -278,12 +278,14 @@ end subroutine set_params_linear
 !>   This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine int_density_dz_linear(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, &
+subroutine int_density_dz_linear(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, Rho_T0_S0, dRho_dT, &
                                  dRho_dS, dRho_dp, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                                  dz_neglect, MassWghtInterp, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0      !< The B-grid-index box of the whole column,
                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface   !< h-points on both sides of the u and v faces,
+                                                !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> ppt].
@@ -388,7 +390,7 @@ subroutine int_density_dz_linear(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e,
     GxRho = G_e * rho_0
 
     if (Z_0p_a%associated()) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         z0pres(i,j) = Z_0p(i,j)
       enddo
     else
@@ -398,7 +400,8 @@ subroutine int_density_dz_linear(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e,
     do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
 
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1) DO_LOCALITY(local(dz, p_ave, rho_anom))
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1)) &
+        DO_LOCALITY(local(dz, p_ave, rho_anom))
       dz = z_t(i,j) - z_b(i,j)
       p_ave = -GxRho * (0.5 * (z_t(i,j) + z_b(i,j)) - z0pres(i,j))
       rho_anom = (Rho_T0_S0 - rho_ref) + dRho_dT * T(i,j) + dRho_dS * S(i,j) + dRho_dp * p_ave

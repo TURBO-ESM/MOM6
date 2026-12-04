@@ -400,12 +400,14 @@ end subroutine EoS_fit_range_Wright_red
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright_red(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
+subroutine int_density_dz_wright_red(bxH0, bxQ0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, intz_dpa_a, &
                                      intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, rho_scale, &
                                      pres_scale, temp_scale, saln_scale, Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0     !< The B-grid-index box of the whole column,
                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface  !< h-points on both sides of the u and v faces,
+                                               !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
                                                 !! [C ~> degC].
   type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
@@ -540,7 +542,7 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, 
     g_Earth = g_Earth * rho_scale
     rho_ref_mks = rho_ref / rho_scale ; I_Rho = rho_scale / rho_0
     if (Z_0p_a%associated()) then
-      do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1)
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         z0pres(i,j) = Z_0p(i,j)
       enddo
     else
@@ -568,7 +570,7 @@ subroutine int_density_dz_wright_red(bxH0, bxQ0, T_a, S_a, e_a, rho_ref, rho_0, 
     do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
     top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
 
-    do concurrent (j=Jsq:Jeq+1, i=Isq:Ieq+1) &
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1)) &
         DO_LOCALITY(local(al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, rho_anom, rem))
       al0_2d(i,j) = a0 + (a1s*T(i,j) + a2s*S(i,j))
       p0_2d(i,j) = b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) )
