@@ -145,11 +145,11 @@ subroutine int_density_dz(T, S, e, rho_ref, rho_0, G_e, HI, EOS, US, dpa, &
   type(RealArray_t) :: T_a, S_a, e_a, dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, &
                        Z_0p_a ! Copies of the arrays passed to int_density_dz_TR
   integer :: nk ! The number of layers in T, S and dpa
-  type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
-  type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
-  type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
-  type(Box_t) :: bxV0  ! The v-point box of the single layer, [isc:iec, JscB:JecB, 1:1]
-  type(Box_t) :: bxHface ! h-points on both sides of the u and v faces, [IscB:IecB+1, JscB:JecB+1, 1:1]
+  type(Box_t) :: bxH0  ! The h-point box of the layers, [isc:iec, jsc:jec, 1:nk]
+  type(Box_t) :: bxQ0  ! The B-grid-index box of the layers, [IscB:IecB, JscB:JecB, 1:nk]
+  type(Box_t) :: bxU0  ! The u-point box of the layers, [IscB:IecB, jsc:jec, 1:nk]
+  type(Box_t) :: bxV0  ! The v-point box of the layers, [isc:iec, JscB:JecB, 1:nk]
+  type(Box_t) :: bxHface ! h-points on both sides of the u and v faces, [IscB:IecB+1, JscB:JecB+1, 1:nk]
   real    :: dz_neglect_val ! dz_neglect, or 0 if it is absent [Z ~> m]
   integer :: MassWghtInterp_val ! MassWghtInterp, or 0 if it is absent
   logical :: MassWghtInterpVanOnly_val ! MassWghtInterpVanOnly, or false if it is absent
@@ -1912,11 +1912,11 @@ subroutine int_specific_vol_dp(T, S, p, alpha_ref, HI, EOS, US, &
   type(RealArray_t) :: T_a, S_a, p_a, dza_a, intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a ! Copies
                        ! of the arrays passed to int_specific_vol_dp_TR
   integer :: nk ! The number of layers in T, S and dza
-  type(Box_t) :: bxH0  ! The h-point box of the single layer, [isc:iec, jsc:jec, 1:1]
-  type(Box_t) :: bxQ0  ! The B-grid-index box of the single layer, [IscB:IecB, JscB:JecB, 1:1]
-  type(Box_t) :: bxU0  ! The u-point box of the single layer, [IscB:IecB, jsc:jec, 1:1]
-  type(Box_t) :: bxV0  ! The v-point box of the single layer, [isc:iec, JscB:JecB, 1:1]
-  type(Box_t) :: bxHdza ! h-points where dza is computed, [ish:ieh, jsh:jeh, 1:1]
+  type(Box_t) :: bxH0  ! The h-point box of the layers, [isc:iec, jsc:jec, 1:nk]
+  type(Box_t) :: bxQ0  ! The B-grid-index box of the layers, [IscB:IecB, JscB:JecB, 1:nk]
+  type(Box_t) :: bxU0  ! The u-point box of the layers, [IscB:IecB, jsc:jec, 1:nk]
+  type(Box_t) :: bxV0  ! The v-point box of the layers, [isc:iec, JscB:JecB, 1:nk]
+  type(Box_t) :: bxHdza ! h-points where dza is computed, [ish:ieh, jsh:jeh, 1:nk]
   integer :: halo_size_val ! halo_size, or 0 if it is absent
   integer :: halo ! halo_size_val, or 0 if it is negative
   integer :: ish, ieh, jsh, jeh ! The i- and j-ranges where dza is computed

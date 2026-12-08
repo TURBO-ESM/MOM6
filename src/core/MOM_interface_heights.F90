@@ -450,7 +450,7 @@ subroutine find_col_mass(h, tv, G, GV, US, mass, p_bot, p_surf)
     if (associated(tv%eqn_of_state)) then
       I_gEarth = 1.0 / GV%g_Earth
       do j=jsq,jeq+1 ; do i=isq,ieq+1 ; e(i,j,1) = 0.0 ; enddo ; enddo
-      ! NOTE: int_density_z expects z_top and z_bot values from [ij]sq to [ij]eq+1
+      ! NOTE: int_density_dz expects e values from [ij]sq to [ij]eq+1
       do k=1,nz ; do j=jsq,jeq+1 ; do i=isq,ieq+1
         e(i,j,K+1) = e(i,j,K) - GV%H_to_Z * h(i,j,k)
       enddo ; enddo ; enddo
