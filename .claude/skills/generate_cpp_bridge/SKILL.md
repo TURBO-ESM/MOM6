@@ -1,7 +1,7 @@
 ---
 name: generate_cpp_bridge
 version: "0.4.0"
-description: Wrap an already-container-based MOM6 Fortran subroutine in a runtime-dispatched shim that selects, per kernel via an env var, the original Fortran code, a capture mode that records inputs and outputs for offline validation, or a C++/AMReX bridge called through bind(C). Use when porting a MOM6 kernel to AMReX while keeping the Fortran truth as the reference. Requires RealArray_t/IntArray_t dummies and a Box_t iteration domain -- run convert_array_containers first.
+description: Wrap an already-container-based MOM6 Fortran subroutine in a runtime-dispatched shim that selects, per kernel via an env var, the original Fortran code, a capture mode that records inputs and outputs for offline validation, or a C++/AMReX bridge called through bind(C). Use when porting a MOM6 kernel to AMReX while keeping the Fortran truth as the reference. Requires RealArray_t/IntArray_t dummies and a Box_t iteration domain with every loop iterating a box -- run convert_array_containers and the loop skills (convert_serial_loops_to_do_concurrent, convert_loops_to_box_iterators) first.
 user-invocable: true
 argument-hint: <work-directory> <function-name> [--enable_src_validate] [--enable_git_commit] [--disable_git_commit]
 ---
@@ -12,9 +12,10 @@ This skill is the **procedure**. Templates, type maps, naming and pitfalls live 
 `cpp_bridge_lessons` (§1–§17, cited here as "lessons §N"); invoke it once per session first.
 
 **Bridge machinery only.** Converting data structures (array dummies → containers, `%view`
-pointers, `Box_t` dummies and loops, call-site `alloc`/`copy2F`/`free`) is
-`convert_array_containers`'s job. If the target needs any of it, stop and send the user there;
-never do it here. This skill adds only the `*_fortran` rename, the shim, capture mode, the
+pointers, `Box_t` dummies, call-site `alloc`/`copy2F`/`free`) is `convert_array_containers`'s job;
+making every loop a box iteration is `convert_serial_loops_to_do_concurrent` →
+`convert_loops_to_box_iterators` → `consolidate_iteration_boxes`. If the target needs any of it,
+stop and send the user there; never do it here. This skill adds only the `*_fortran` rename, the shim, capture mode, the
 `#ifdef _TIM` AMReX arm with `%to_c`, the `bind(C)` interface, and halo-check/clock relocation.
 
 ## Help message
@@ -29,8 +30,9 @@ selects between the original Fortran code, a capture mode for offline
 validation, and a C++/AMReX bridge.
 
 PRECONDITION: the subroutine's array dummies are already RealArray_t /
-IntArray_t containers with a Box_t iteration domain. If not, run
-/convert_array_containers first -- this skill does not convert data structures.
+IntArray_t containers with a Box_t iteration domain, and every do concurrent
+iterates a Box_t. If not, run /convert_array_containers (data structures) or
+/convert_loops_to_box_iterators (loops) first -- this skill converts neither.
 
 Arguments:
   <work-directory>       An existing TURBO-ESM/MOM6 checkout (src/, config_src/),
@@ -60,6 +62,9 @@ anything.
 4. The target is container-based: every grid-shaped array dummy is `RealArray_t`/`IntArray_t` and
    the iteration domain is a `Box_t`. Otherwise stop with
    `Error: "<function-name>" still takes raw arrays. Run "/convert_array_containers <work-directory> <function-name>" first.`
+   Every `do concurrent` iterates a `Box_t` (`idxS:idxE`, as `convert_calltree/audit_bridge_ready.py`
+   item 3 checks). Otherwise stop with
+   `Error: "<function-name>" has loops that do not iterate boxes. Run "/convert_loops_to_box_iterators <work-directory> <function-name>" first.`
 
 Items 3–4 always run. No wrapping happens until Step 0 passes.
 

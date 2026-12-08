@@ -24,9 +24,14 @@ also used at 53 sites in `MOM_barotropic.F90`; `BT_cont_container_type` shadows 
   `cpp_bridge_lessons` (invoke once per session); they are not repeated here.
 
 **Precondition.** Read every field of the real type and grep the tree for `<dummy>%<field>`.
-Only plain `real`/`integer`/`logical` array fields the tree actually touches go into the shadow.
-An untouched field, or a derived-type field (e.g. a `group_pass_type` halo pass), stays on the
-real struct with the code that owns it.
+The fields the tree actually touches go into the shadow: plain `real`/`integer`/`logical` array
+fields as containers, and scalar fields the tree reads as plain scalars copied by `build_from`
+(`hor_visc_MEKE_type`'s `backscatter_Ro_pow`, `hor_visc_VarMix_type`'s `use_variable_mixing`); the
+mirror carries those scalars as `real(c_double)`/`integer(c_int)`/`logical(c_bool)` fields. An
+untouched field, or a derived-type field (e.g. a `group_pass_type` halo pass), stays on the real
+struct with the code that owns it, unless the plan records an exception: a derived-type field
+with its own `bind(C)` mirror can go in as a pointer to the real one (`PressureForce`'s `tv`
+shadow holds `eqn_of_state`, whose mirror nests `EOS_C`).
 
 ## Steps
 
@@ -184,7 +189,8 @@ Needed if any leaf shim records via `io_recorder`; otherwise capture silently dr
 
 - Never convert the real shared type or touch anything outside the tree (Step 3's mirror is the
   one additive exception).
-- Shadow holds only plain array fields the tree touches; never a derived-type field.
+- Shadow holds only the array and scalar fields the tree touches; a derived-type field only as a
+  plan-recorded exception with its own `bind(C)` mirror (Precondition).
 - `%associated()` comes from an existing always-together field, never a new flag.
 - Decide opaque vs field-access per bridged level (Step 2.3 vs Step 3) by grep, not assumption.
 - `%to_c()` and the `_to_c` converter only under `#ifdef _TIM`.

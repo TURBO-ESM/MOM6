@@ -60,10 +60,51 @@ The wrapper starts as a pure pass-through, is never bridged, and is where every 
 entry-level logic. `_TR` marks the tree's root once; it is unrelated to `generate_cpp_bridge`'s
 per-leaf `_fortran` rename.
 
-**Fortran-only work below a bridged subroutine (host context).** When work that must stay
-Fortran (a halo exchange, a call into another module) sits inside a subroutine to be bridged and
-can't move up to the wrapper without changing the order of computation:
-- move it into a Fortran-only **host helper** (never bridged);
+**Fortran-only work below a bridged subroutine.** When work that must stay Fortran (a halo
+exchange, diagnostics, a call into another module that isn't converted) sits inside a subroutine
+to be bridged, use the first of these that applies; each is its own Stage 1 sub-step:
+1. **Move it to the wrapper**, before or after the tree, when nothing the tree computes feeds it
+   (before) or nothing after it in the tree reads what it produces (after). Diagnostics and
+   `post_data` always go after; when they need private control-structure components, they become
+   `<form>_pre`/`<form>_post` routines in the module that owns the structure, which the wrapper
+   calls. Example: `PressureForce` hoists `TS_*_edge_values` before the tree and its diagnostics
+   after.
+2. **Leave it in place as a deferred feature** when it is a call into another Fortran module
+   (another physics component) that runs only when a runtime option is set. The call stays in
+   the Fortran kernel unchanged, and the C++ kernel aborts when that option is set, as OBC is
+   deferred in the continuity solver. The derived types the call needs come in as pointer
+   dummies used only as its arguments (bridge-ready item 1), so the interface is final now: a
+   later C++ port of that module is called from inside the C++ kernel at the same point. No
+   split, no new routines. Example: `PressureForce` keeps `calc_SAL` and
+   `calc_tidal_forcing_legacy` in its kernels, taking `SAL_CSp`, `tides_CSp` and `Time`.
+3. **Split into stages at it**, only when options 1 and 2 don't apply: the work must also run
+   on the C++ path (it can't be deferred), needs values computed earlier in the subroutine and
+   produces values read later. Split the subroutine there into `<name>_a`/`<name>_b`, both
+   bridge targets, and call the Fortran-only work between them from the Fortran root (`_TR`),
+   which then isn't bridged. Values crossing the split become dummies of both stages. Moved code
+   is copied verbatim and proved by script. Splits multiply routines and interfaces; PressureForce's
+   split at `calc_SAL` was reverted in favour of option 2.
+4. **Bring the callee into the tree** when it is ordinary box-level computation that only looks
+   external (another module's routine over the same arrays): it becomes an in-tree descendant,
+   converted and bridged like the rest; any callers outside the tree keep its public name and
+   signature through a thin wrapper. Example: `PressureForce` brings in the density integrals of
+   `MOM_density_integrals.F90`.
+5. **Host context, a last resort**, only when none of the above applies and the user agrees
+   (Phase 1, Step 3). A bridged kernel must never dereference the context itself; only the host
+   helpers do. PressureForce attempt 2 (PR #80) built 26 host helpers this way and could not be
+   bridged; record why options 1–4 fail before choosing it.
+
+**Equation of state (EOS).** Calls into `MOM_EOS` (`calculate_density`, `calculate_spec_vol`,
+`calculate_density_derivs`, …) stay in place in Phase 2: they are neither moved out nor put in
+host helpers. The subroutine takes the `EOS_type` (which has the `bind(C)` mirror `EOS_C`,
+converter `EOS_to_c` and capture helper `record_EOS` in the companion module
+`MOM_EOS_containers.F90`) and `T`/`S` as containers, never the shared `tv` itself: either as
+separate dummies or in a tree-local `tv` shadow that holds the containers and a pointer to the
+`EOS_type` (`PressureForce_tv_type`, `create_shadow_container_type`). In Phase 3 each call becomes an inline call to the C++ EOS device
+functions (`.claude/calltree-plans/EOS_bridge_design.md` in the turbo-stack checkout).
+
+**Host context mechanics** (option 5 only):
+- move the work into a Fortran-only **host helper** (never bridged);
 - the wrapper gathers the Fortran objects the helpers need (`G`, `GV`, `CS`, …) into a
   module-private context type of pointers and passes `c_loc(context)` down the tree as one
   `type(c_ptr), value, intent(in) :: host` dummy; the wrapper dummies it points at get `TARGET`,
@@ -76,7 +117,7 @@ can't move up to the wrapper without changing the order of computation:
   has a C++ implementation or a call back into the helper.
 
 Example: `horizontal_viscosity` has five `*_host` helpers (QG Leith, Leith+E and GME smoothing,
-ZB2020 copy).
+ZB2020 copy), chosen before the other options were written down.
 
 ## Hard precondition
 
@@ -135,6 +176,8 @@ whether the test configuration allocates it.
 | private control structure whose scalar/container fields recur together across signatures | `create_config_bundle_type` |
 | struct whose *fields* are accessed outside the tree (declaring and forwarding a type with `private` components doesn't count) | `create_shadow_container_type`, never wholesale conversion |
 | `G` (`ocean_grid_type`) | fixed, no Step 3 measurement: arrays via `grid_core`/`grid_OBC`, index ranges via boxes, as in `convert_array_containers` Step 2. The wrapper builds whole-column boxes (`bxH0`, `bxQ0`) from `G`; staggered boxes are combined from their i/j ranges, never grown across staggerings. `G` remains only in the wrapper and the Fortran-only helpers it calls. A field in neither structure goes to the user. |
+| `EOS_type` and `MOM_EOS` calls | fixed: EOS calls stay in place; the `EOS_type` is passed (`EOS_C` mirror), `T`/`S` as containers, never `tv` (see "Equation of state" above) |
+| box-level routine in another module that the tree calls over its own arrays (e.g. `MOM_density_integrals`) | an in-tree descendant (option 4 above): converted and bridged with the tree; callers outside the tree keep the public name through a thin wrapper (1c shared-descendant check) |
 | per-point kernel: `pure`/`elemental`, called once per point inside a loop, scalar or fixed-size stencil arguments (`q4(4)`), never grid-shaped | neither a container nor a bridge target. In Phase 3 it becomes an `AMREX_GPU_DEVICE AMREX_FORCE_INLINE` device primitive in the owning kernel's `<module>_kernel.hpp` (protoMOMxx `generate_amrex_code`); a `bind(C)` call per point is far too slow. The box-level caller is the bridge target. |
 
 ### Step 3. Quantify and decide what Step 2 couldn't resolve
@@ -263,9 +306,13 @@ means, for every Phase 3 target in the tree and in every sibling call tree:
 
 1. Every dummy can cross `bind(C)`: a container or `Box_t`; a non-pointer `real`/`integer`/
    `logical` scalar; `grid_core_type`/`grid_OBC_type`; a derived type with a `bind(C)` mirror, a
-   converter and a `record_*` capture helper in the module, each covering every field of the type
-   (container groups too, not only scalar bundles); `OBC` as a pointer (a `c_ptr` the C++
-   aborts on when non-null); or the host-context `c_ptr` (Scope), handled the same way. No whole
+   converter and a `record_*` capture helper in the module that defines the type (public there when
+   that is another module, e.g. one bundle shared by two form modules), each covering every field
+   of the type (container groups too, not only scalar bundles); `OBC` as a pointer (a `c_ptr` the C++
+   aborts on when non-null); a derived-type pointer used only as a whole argument of deferred calls
+   (Fortran-only calls left in place, which the C++ aborts on when their option is set, e.g.
+   `PressureForce`'s `SAL_CSp` passed only to `calc_SAL`), also crossing as an opaque `c_ptr`; or
+   the host-context `c_ptr` (Scope), handled the same way. No whole
    `G`/`GV`/`US`, control structure, `tv`, `VarMix`, `Waves` or diagnostics struct, and no
    `character` or `optional` dummy.
 2. No Fortran-only work in the body: no `post_*`, `query_averaging_enabled`, halo passes,
@@ -274,9 +321,14 @@ means, for every Phase 3 target in the tree and in every sibling call tree:
    Fortran container, so lazy allocation of persistent or bridge-crossing data moves to the
    wrapper. Local scratch containers inside the Fortran implementation are fine (e.g. allocated
    once per call and `%rebound` per tile): the C++ side does its own tiling and scratch.
-3. Every `do concurrent` iterates over a `Box_t`, except a loop whose range is clipped by OBC
-   segment data: it runs only with OBC active, which the C++ side aborts on (item 1).
+3. Every `do concurrent` iterates over a `Box_t`, except (a) a loop whose range is clipped by OBC
+   segment data (`OBC%` in the header, or a bound assigned from an `OBC%` expression): it runs
+   only with OBC active, which the C++ side aborts on (item 1); (b) a whole-array fill (user,
+   2026-12-01): its only statement sets an array, indexed by exactly the loop indices, to a literal
+   constant, over the container's data bounds (`X%lb(d):X%ub(d)`) and a vertical `1:n`; the C++
+   side is a `setVal` on the whole array.
 4. Per-point kernels take no `tv`/`VarMix`/`G`/`GV`/`US`.
+5. `Box_t` dummies lead every target's argument list (`array_container_lessons` §7).
 
 Run it as the scripted audit `audit_bridge_ready.py` (this skill's directory). Every gap becomes
 another Phase 2 stage in the plan; Phase 2 is done only when the audit prints `BRIDGE-READY` and
