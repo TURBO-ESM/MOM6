@@ -9,16 +9,18 @@ module MOM_tidal_forcing
 use MOM_cpu_clock,     only : cpu_clock_id, cpu_clock_begin, cpu_clock_end, &
                               CLOCK_MODULE, CLOCK_ROUTINE
 use MOM_domains,       only : pass_var
-use MOM_error_handler, only : MOM_error, MOM_mesg, FATAL, WARNING
+use MOM_error_handler, only : MOM_error, MOM_mesg, FATAL, WARNING, is_root_pe
 use MOM_file_parser,   only : get_param, log_version, param_file_type
 use MOM_grid,          only : ocean_grid_type
 use MOM_io,            only : field_exists, file_exists, MOM_read_data
 use MOM_time_manager,  only : set_date, time_type, time_minus_signed
 use MOM_unit_scaling,  only : unit_scale_type
 use array_mod,         only : RealArray_t, RealArray_C
-use box_mod,           only : Box_t
-use iso_c_binding,     only : c_bool, c_double, c_int
-use turbotmp_helperF,  only : io_recorder
+use box_mod,           only : Box_t, Box_C
+use iso_c_binding,     only : c_bool, c_double, c_int, c_null_char
+use turbotmp_helperF,  only : io_recorder, getenv_mode, already_recorded, mark_recorded, TIMH_runAMREX, TIMH_capture
+use turbotmp_helperF, only : TIMH_runFORTRAN
+use posix, only : mkdir_posix
 
 implicit none ; private
 
@@ -32,6 +34,7 @@ public tidal_opts_CS_to_c
 public astro_longitudes_init, eq_phase, nodal_fu, tidal_frequency
 
 #include <MOM_memory.h>
+#include <do_concurrent_compat.h>
 
 integer, parameter :: MAX_CONSTITUENTS = 10 !< The maximum number of tidal
                                             !! constituents that could be used.
@@ -138,6 +141,36 @@ type, public :: tidal_forcing_CS ; private
 end type tidal_forcing_CS
 
 integer :: id_clock_tides !< CPU clock for tides
+
+  !----------------------------------------
+  ! C interface (bridge to C++)
+  !----------------------------------------
+  interface
+    !> Bridge for the calc_tidal_forcing_legacy subroutine
+    subroutine turbotmp_calc_tidal_forcing_legacy_bridge(bxHface, e_sal, e_sal_tide, e_tide_eq, e_tide_sal, now, &
+                                                         tide_opts) bind(C)
+      use iso_c_binding, only : c_double
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      import :: tidal_opts_CS_C
+      implicit none
+      type(Box_C), intent(in)           :: bxHface    !< h-points on both sides of the u and v faces,
+                                                      !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(RealArray_C), intent(in)     :: e_sal      !< The self-attraction and loading fields
+                                                      !! calculated previously used to
+                                                      !! initialized e_sal_tide [Z ~> m].
+      type(RealArray_C), intent(inout)  :: e_sal_tide !< The total geopotential height anomalies
+                                                      !! due to both SAL and tidal forcings [Z ~> m].
+      type(RealArray_C), intent(inout)  :: e_tide_eq  !< The geopotential height anomalies
+                                                      !! due to the equilibrium tides [Z ~> m].
+      type(RealArray_C), intent(inout)  :: e_tide_sal !< The geopotential height anomalies
+                                                      !! due to the tidal SAL [Z ~> m].
+      real(c_double), intent(in), value :: now        !< The relative time compared with the tidal
+                                                      !! reference [T ~> s]
+      type(tidal_opts_CS_C), intent(in) :: tide_opts  !< The tidal options, constituent parameters
+                                                      !! and init-time fields
+    end subroutine turbotmp_calc_tidal_forcing_legacy_bridge
+  end interface
 
 contains
 
@@ -765,11 +798,9 @@ end subroutine calc_tidal_forcing
 !>   This subroutine functions the same as calc_tidal_forcing but outputs a field that combines
 !! previously calculated self-attraction and loading (SAL) and tidal forcings, so that old answers
 !! can be preserved bitwise before SAL is separated out as an individual module.
-subroutine calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_tide_a, e_tide_eq_a, e_tide_sal_a, now, tide_opts)
-  type(Box_t),                      intent(in)  :: bxH0       !< The h-point box of the whole column,
-                                                              !! [isc:iec, jsc:jec, 1:nz]
-  type(Box_t),                      intent(in)  :: bxQ0       !< The B-grid-index box of the whole column,
-                                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+subroutine calc_tidal_forcing_legacy_fortran(bxHface, e_sal_a, e_sal_tide_a, e_tide_eq_a, e_tide_sal_a, now, tide_opts)
+  type(Box_t),                      intent(in)  :: bxHface    !< h-points on both sides of the u and v faces,
+                                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
   type(RealArray_t),                intent(in)  :: e_sal_a    !< The self-attraction and loading fields
                                                               !! calculated previously used to
                                                               !! initialized e_sal_tide [Z ~> m].
@@ -795,9 +826,7 @@ subroutine calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_tide_a, e_tide_e
   real :: amp_cosomegat, amp_sinomegat ! The tidal amplitudes times the components of phase [Z ~> m]
   real :: cosomegat, sinomegat ! The components of the phase [nondim]
   real :: amp_cossin ! A temporary field that adds cosines and sines [nondim]
-  integer :: i, j, c, m, is, ie, js, je, Isq, Ieq, Jsq, Jeq
-  is = bxH0%idxS(1) ; ie = bxH0%idxE(1) ; js = bxH0%idxS(2) ; je = bxH0%idxE(2)
-  Isq = bxQ0%idxS(1) ; Ieq = bxQ0%idxE(1) ; Jsq = bxQ0%idxS(2) ; Jeq = bxQ0%idxE(2)
+  integer :: i, j, c, m
   call e_sal_a%view(e_sal) ; call e_sal_tide_a%view(e_sal_tide)
   call e_tide_eq_a%view(e_tide_eq) ; call e_tide_sal_a%view(e_tide_sal)
   nullify(tide_fn) ; if (tide_opts%tide_fn%associated()) call tide_opts%tide_fn%view(tide_fn)
@@ -813,19 +842,19 @@ subroutine calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_tide_a, e_tide_e
 
   call cpu_clock_begin(id_clock_tides)
 
-  do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
     e_sal_tide(i,j) = 0.0
     e_tide_eq(i,j) = 0.0
     e_tide_sal(i,j) = 0.0
-  enddo ; enddo
+  enddo
 
   if (tide_opts%nc == 0) then
     return
   endif
 
-  do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+  do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
     e_sal_tide(i,j) = e_sal(i,j)
-  enddo ; enddo
+  enddo
 
   do c=1,tide_opts%nc
     m = tide_opts%struct(c)
@@ -833,35 +862,122 @@ subroutine calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_tide_a, e_tide_e
                     cos(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
     amp_sinomegat = tide_opts%amp(c)*tide_opts%love_no(c)*tide_fn(c) * &
                     sin(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1)) &
+        DO_LOCALITY(local(amp_cossin))
       amp_cossin = (amp_cosomegat*cos_struct(i,j,m) + amp_sinomegat*sin_struct(i,j,m))
       e_sal_tide(i,j) = e_sal_tide(i,j) + amp_cossin
       e_tide_eq(i,j) = e_tide_eq(i,j) + amp_cossin
-    enddo ; enddo
+    enddo
   enddo
 
   if (tide_opts%use_tidal_sal_file) then ; do c=1,tide_opts%nc
     cosomegat = tide_fn(c) * cos(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
     sinomegat = tide_fn(c) * sin(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1)) &
+        DO_LOCALITY(local(amp_cossin))
       amp_cossin = ampsal(i,j,c) &
         * (cosomegat*cosphasesal(i,j,c) + sinomegat*sinphasesal(i,j,c))
       e_sal_tide(i,j) = e_sal_tide(i,j) + amp_cossin
       e_tide_sal(i,j) = e_tide_sal(i,j) + amp_cossin
-    enddo ; enddo
+    enddo
   enddo ; endif
 
   if (tide_opts%use_tidal_sal_prev) then ; do c=1,tide_opts%nc
     cosomegat = tide_fn(c) * cos(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
     sinomegat = tide_fn(c) * sin(tide_opts%freq(c)*now + (tide_opts%phase0(c) + tide_un(c)))
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1)) &
+        DO_LOCALITY(local(amp_cossin))
       amp_cossin = -tide_opts%sal_scalar * amp_prev(i,j,c) &
         * (cosomegat*cosphase_prev(i,j,c) + sinomegat*sinphase_prev(i,j,c))
       e_sal_tide(i,j) = e_sal_tide(i,j) + amp_cossin
       e_tide_sal(i,j) = e_tide_sal(i,j) + amp_cossin
-    enddo ; enddo
+    enddo
   enddo ; endif
   call cpu_clock_end(id_clock_tides)
+
+end subroutine calc_tidal_forcing_legacy_fortran
+
+!> Runs calc_tidal_forcing_legacy_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the CALC_TIDAL_FORCING_LEGACY_MODE environment variable.
+subroutine calc_tidal_forcing_legacy(bxHface, e_sal_a, e_sal_tide_a, e_tide_eq_a, e_tide_sal_a, now, tide_opts)
+  type(Box_t),                      intent(in)  :: bxHface    !< h-points on both sides of the u and v faces,
+                                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(RealArray_t),                intent(in)  :: e_sal_a    !< The self-attraction and loading fields
+                                                              !! calculated previously used to
+                                                              !! initialized e_sal_tide [Z ~> m].
+  type(RealArray_t),              intent(inout) :: e_sal_tide_a !< The total geopotential height anomalies
+                                                              !! due to both SAL and tidal forcings [Z ~> m].
+  type(RealArray_t),              intent(inout) :: e_tide_eq_a  !< The geopotential height anomalies
+                                                              !! due to the equilibrium tides [Z ~> m].
+  type(RealArray_t),              intent(inout) :: e_tide_sal_a !< The geopotential height anomalies
+                                                              !! due to the tidal SAL [Z ~> m].
+  real,                             intent(in)  :: now        !< The relative time compared with the tidal
+                                                              !! reference [T ~> s]
+  type(tidal_opts_CS),              intent(in)  :: tide_opts  !< The tidal options, constituent parameters
+                                                              !! and init-time fields
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxHface_c
+  type(RealArray_C)  :: e_sal_c, e_sal_tide_c, e_tide_eq_c, e_tide_sal_c
+  type(tidal_opts_CS_C) :: tide_opts_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "calc_tidal_forcing_legacy"
+  mode = getenv_mode("CALC_TIDAL_FORCING_LEGACY_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_e_sal", e_sal_a)
+        call rec%add("_e_sal_tide_before", e_sal_tide_a)
+        call rec%add("_e_tide_eq_before", e_tide_eq_a)
+        call rec%add("_e_tide_sal_before", e_tide_sal_a)
+        call rec%add("_now", now)
+        call record_tidal_opts_CS(rec, "_tide_opts", tide_opts, "")
+        call record_tidal_opts_CS(rec, "_tide_opts", tide_opts, "_before")
+      endif
+
+      call calc_tidal_forcing_legacy_fortran(bxHface, e_sal_a, e_sal_tide_a, e_tide_eq_a, e_tide_sal_a, now, &
+                                             tide_opts)
+
+      if (capture) then
+        call rec%add("_e_sal_tide_after", e_sal_tide_a)
+        call rec%add("_e_tide_eq_after", e_tide_eq_a)
+        call rec%add("_e_tide_sal_after", e_tide_sal_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxHface_c = bxHface%to_c()
+      e_sal_c = e_sal_a%to_c()
+      e_sal_tide_c = e_sal_tide_a%to_c()
+      e_tide_eq_c = e_tide_eq_a%to_c()
+      e_tide_sal_c = e_tide_sal_a%to_c()
+      tide_opts_cdesc = tidal_opts_CS_to_c(tide_opts)
+      call turbotmp_calc_tidal_forcing_legacy_bridge(bxHface_c, e_sal_c, e_sal_tide_c, e_tide_eq_c, e_tide_sal_c, now, &
+                                                     tide_opts_cdesc)
+#endif
+
+    case default
+      call calc_tidal_forcing_legacy_fortran(bxHface, e_sal_a, e_sal_tide_a, e_tide_eq_a, e_tide_sal_a, now, &
+                                             tide_opts)
+
+  end select
 
 end subroutine calc_tidal_forcing_legacy
 
