@@ -856,7 +856,7 @@ subroutine PressureForce_FV_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, b
       enddo
     else  ! This block recreates older answers with tides.
       if (.not.CS%calculate_SAL) e_sal(:,:) = 0.0
-      call calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
+      call calc_tidal_forcing_legacy(bxHface, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
                                      now, tide_opts)
       do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
         za(i,j,1) = za(i,j,1) - vgrid%g_Earth * e_sal_and_tide(i,j)
@@ -2691,7 +2691,7 @@ subroutine PressureForce_FV_pre(bxH0, bxQ0, bxHface, h, tv, G, GV, US, CS, ALE_C
         call e_sal_and_tide_a%alloc(lb=LBOUND(e_sal_and_tide), ub=UBOUND(e_sal_and_tide), source=e_sal_and_tide)
         call e_tidal_eq_a%alloc(lb=LBOUND(e_tidal_eq), ub=UBOUND(e_tidal_eq), source=e_tidal_eq)
         call e_tidal_sal_a%alloc(lb=LBOUND(e_tidal_sal), ub=UBOUND(e_tidal_sal), source=e_tidal_sal)
-        call calc_tidal_forcing_legacy(bxH0, bxQ0, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
+        call calc_tidal_forcing_legacy(bxHface, e_sal_a, e_sal_and_tide_a, e_tidal_eq_a, e_tidal_sal_a, &
                                        tidal_forcing_time(CS%Time, US, CS%tides_CSp), &
                                        CS%tides_CSp%tidal_opts_CS)
         call e_sal_and_tide_a%copy2F(e_sal_and_tide)
