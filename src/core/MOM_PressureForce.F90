@@ -7,17 +7,18 @@
 module MOM_PressureForce
 
 use MOM_diag_mediator, only : diag_ctrl, time_type
+use MOM_domains, only : MOM_domain_type
 use MOM_error_handler, only : MOM_error, MOM_mesg, FATAL, WARNING, is_root_pe
 use MOM_file_parser, only : get_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
 use MOM_grid_containers, only : grid_core_type, grid_core
 use MOM_PressureForce_FV, only : PressureForce_FV_Bouss, PressureForce_FV_nonBouss
 use MOM_PressureForce_FV, only : PressureForce_FV_init
-use MOM_PressureForce_FV, only : PressureForce_FV_CS, PF_FV_AD_type
+use MOM_PressureForce_FV, only : PressureForce_FV_CS, PF_FV_AD_type, PF_FV_opts_CS
 use MOM_PressureForce_FV, only : PressureForce_FV_pre, PressureForce_FV_post
 use MOM_PressureForce_Mont, only : PressureForce_Mont_Bouss, PressureForce_Mont_nonBouss
 use MOM_PressureForce_Mont, only : PressureForce_Mont_init
-use MOM_PressureForce_Mont, only : PressureForce_Mont_CS
+use MOM_PressureForce_Mont, only : PressureForce_Mont_CS, PF_Mont_opts_CS, PF_vgrid_consts_CS
 use MOM_PressureForce_Mont, only : PressureForce_Mont_pre, PressureForce_Mont_post
 use MOM_self_attr_load, only : SAL_CS, SAL_scalar_CS
 use MOM_tidal_forcing, only : tidal_forcing_CS, tidal_opts_CS, tidal_forcing_time
@@ -115,6 +116,10 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   type(Box_t) :: bxHhalo ! h-points with a halo of one point, [isc-1:iec+1, jsc-1:jec+1, 1:nz]
   type(Box_t) :: bxUintf ! u-points at every interface, [IscB:IecB, jsc:jec, 1:nz+1]
   type(Box_t) :: bxVintf ! v-points at every interface, [isc:iec, JscB:JecB, 1:nz+1]
+  type(SAL_scalar_CS), pointer :: sal_opts  ! The SAL options passed to the kernels
+  type(tidal_opts_CS), pointer :: tide_opts ! The tidal options passed to PressureForce_FV_nonBouss
+  type(SAL_CS),        pointer :: SAL_CSp   ! The SAL control structure of the form in use, passed whole to calc_SAL
+  real :: now ! The relative time compared with the tidal reference [T ~> s]
 
   ! The base boxes, one per stagger, over the computational domain and every layer.  Every kernel of
   ! the call tree iterates them or a box grown from them.
@@ -176,10 +181,31 @@ subroutine PressureForce(h, tv, PFu, PFv, G, GV, US, CS, ALE_CSp, ADp, p_atm, pb
   call T_b_a%alloc(lb=LBOUND(T_b), ub=UBOUND(T_b), source=T_b)
   call S_t_a%alloc(lb=LBOUND(S_t), ub=UBOUND(S_t), source=S_t)
   call S_b_a%alloc(lb=LBOUND(S_b), ub=UBOUND(S_b), source=S_b)
+  sal_opts => SAL_off ; tide_opts => tides_off ; now = 0.0
+  if (CS%Analytic_FV_PGF) then
+    SAL_CSp => CS%PressureForce_FV%SAL_CSp
+    if (associated(CS%PressureForce_FV%SAL_CSp)) sal_opts => CS%PressureForce_FV%SAL_CSp%SAL_scalar_CS
+    if (associated(CS%PressureForce_FV%tides_CSp)) tide_opts => CS%PressureForce_FV%tides_CSp%tidal_opts_CS
+    if (.not.GV%Boussinesq) then
+      if (CS%PressureForce_FV%PF_FV_opts_CS%tides) then
+        if (.not.((CS%PressureForce_FV%PF_FV_opts_CS%tides_answer_date>20230630) .or. &
+                  (.not.GV%semi_Boussinesq))) &
+          now = tidal_forcing_time(CS%PressureForce_FV%Time, US, CS%PressureForce_FV%tides_CSp)
+      endif
+    endif
+  else
+    SAL_CSp => CS%PressureForce_Mont%SAL_CSp
+    if (associated(CS%PressureForce_Mont%SAL_CSp)) sal_opts => CS%PressureForce_Mont%SAL_CSp%SAL_scalar_CS
+  endif
   call PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, bxUintf, bxVintf, h_a, &
-                        tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, &
-                        e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, &
-                        rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+                        tv_a, PFu_a, PFv_a, grid_core(G), G%Domain, G%Z_ref, G%Domain%symmetric, G%HI%turns, &
+                        US%L_T_to_m_s, US%RL2_T2_to_Pa, US%R_to_kg_m3, US%Z_to_m, GV%Boussinesq, CS%Analytic_FV_PGF, &
+                        CS%PressureForce_FV%PF_vgrid_consts_CS, CS%PressureForce_FV%PF_FV_opts_CS, &
+                        CS%PressureForce_Mont%PF_vgrid_consts_CS, CS%PressureForce_Mont%PF_Mont_opts_CS, &
+                        CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, sal_opts, SAL_CSp, tide_opts, now, &
+                        associated(ALE_CSp), AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
+                        e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, &
+                        S_t_a, S_b_a, pbce_a, eta_a)
   call bxH0%free() ; call bxQ0%free() ; call bxHface%free() ; call bxHintI%free()
   call bxHbuf%free() ; call bxHisop%free() ; call bxU0%free() ; call bxV0%free()
   call bxHhalo%free() ; call bxUintf%free() ; call bxVintf%free()
@@ -220,10 +246,13 @@ end subroutine PressureForce
 
 !> The implementation of PressureForce (the root of its call tree): calls the finite volume or
 !! Montgomery potential form of the pressure force, in its Boussinesq or non-Boussinesq version.
-subroutine PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, bxUintf, bxVintf, h_a, &
-                            tv_a, PFu_a, PFv_a, G, GV, US, CS, ALE_CSp, AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, &
-                            e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, &
-                            rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+subroutine PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, bxUintf, bxVintf, &
+                            h_a, tv_a, PFu_a, PFv_a, Gcore, Domain, Z_ref, symmetric, turns, L_T_to_m_s, &
+                            RL2_T2_to_Pa, R_to_kg_m3, Z_to_m, Boussinesq, Analytic_FV_PGF, FV_vgrid, FV_opts, &
+                            Mont_vgrid, Mont_opts, PFu_bc_a, PFv_bc_a, sal_opts, SAL_CSp, tide_opts, now, have_ALE, &
+                            AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, &
+                            MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, &
+                            S_b_a, pbce_a, eta_a)
   type(Box_t),             intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),             intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
                                                !! [IscB:IecB, JscB:JecB, 1:nz]
@@ -241,15 +270,43 @@ subroutine PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bx
   type(Box_t),             intent(in)  :: bxHhalo !< h-points with a halo of one point, [is-1:ie+1, js-1:je+1, ks:ke]
   type(Box_t),             intent(in)  :: bxUintf !< u-points at every interface, [Isq:Ieq, js:je, ks:ke+1]
   type(Box_t),             intent(in)  :: bxVintf !< v-points at every interface, [is:ie, Jsq:Jeq, ks:ke+1]
-  type(ocean_grid_type),   intent(in)  :: G    !< The ocean's grid structure
-  type(verticalGrid_type), intent(in)  :: GV   !< The ocean's vertical grid structure
-  type(unit_scale_type),   intent(in)  :: US   !< A dimensional unit scaling type
   type(RealArray_t),       intent(in)  :: h_a  !< Layer thicknesses [H ~> m or kg m-2]
   type(PressureForce_tv_type), intent(in)  :: tv_a !< A structure pointing to various thermodynamic variables
   type(RealArray_t),       intent(inout) :: PFu_a  !< Zonal pressure force acceleration [L T-2 ~> m s-2]
   type(RealArray_t),       intent(inout) :: PFv_a  !< Meridional pressure force acceleration [L T-2 ~> m s-2]
-  type(PressureForce_CS),  intent(inout) :: CS !< Pressure force control structure
-  type(ALE_CS),            pointer     :: ALE_CSp !< ALE control structure
+  type(grid_core_type),    intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
+  type(MOM_domain_type),   pointer, intent(in) :: Domain !< The ocean model domain,
+                                               !! passed whole to calc_SAL
+  real,                    intent(in)  :: Z_ref
+    !< A reference value for all geometric height fields, such as bathyT [Z ~> m].
+  logical,                 intent(in)  :: symmetric
+    !< True if symmetric memory is used with this domain.
+  integer,                 intent(in)  :: turns !< Number of quarter-turn rotations from input to model
+  real,                    intent(in)  :: L_T_to_m_s
+    !< Convert lateral velocities from L T-1 to m s-1                         [T m L-1 s-1 ~> 1]
+  real,                    intent(in)  :: RL2_T2_to_Pa
+    !< Convert pressures from R L2 T-2 to Pa                                [Pa T2 R-1 L-2 ~> 1]
+  real,                    intent(in)  :: R_to_kg_m3
+    !< A constant that translates the units of density to kilograms per meter cubed [kg m-3 R-1 ~> 1]
+  real,                    intent(in)  :: Z_to_m
+    !< A constant that translates distances in the units of depth to meters              [m Z-1 ~> 1]
+  logical,                 intent(in)  :: Boussinesq !< If true, make the Boussinesq approximation.
+  logical,                 intent(in)  :: Analytic_FV_PGF !< If true, use the analytic finite volume form
+                             !! (Adcroft et al., Ocean Mod. 2008) of the PGF.
+  type(PF_vgrid_consts_CS), intent(in) :: FV_vgrid !< The vertical grid constants of the finite volume form
+  type(PF_FV_opts_CS),     intent(in)  :: FV_opts !< Finite volume PGF options
+  type(PF_vgrid_consts_CS), intent(in) :: Mont_vgrid !< The vertical grid constants of the Montgomery form
+  type(PF_Mont_opts_CS),   intent(in)  :: Mont_opts !< Montgomery potential PGF options
+  type(RealArray_t),       intent(inout) :: PFu_bc_a !< Zonal accelerations due to pressure gradients
+                                               !! deriving from density gradients within layers [L T-2 ~> m s-2].
+  type(RealArray_t),       intent(inout) :: PFv_bc_a !< Meridional accelerations due to pressure gradients
+                                               !! deriving from density gradients within layers [L T-2 ~> m s-2].
+  type(SAL_scalar_CS),     intent(in)  :: sal_opts !< SAL options and reference bottom pressure
+  type(SAL_CS),            pointer     :: SAL_CSp !< SAL control structure
+  type(tidal_opts_CS),     intent(in)  :: tide_opts !< Tidal options and fields
+  real,                    intent(in)  :: now !< The relative time compared with the tidal
+                                              !! reference [T ~> s]
+  logical,                 intent(in)  :: have_ALE !< True if an ALE control structure is in use
   type(PF_FV_AD_type),     intent(inout) :: AD_a !< Copies of the acceleration diagnostics
   type(RealArray_t),       intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
                                                !! atmosphere-ocean interface [R L2 T-2 ~> Pa].
@@ -283,56 +340,31 @@ subroutine PressureForce_TR(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bx
   type(RealArray_t),       intent(inout) :: eta_a !< The bottom mass used to calculate PFu and PFv,
                                                !! [H ~> m or kg m-2], with any tidal contributions.
 
-  ! Local variables
-  type(SAL_scalar_CS), pointer :: sal_opts  ! The SAL options passed to the kernels
-  type(tidal_opts_CS), pointer :: tide_opts ! The tidal options passed to PressureForce_FV_nonBouss
-  real :: now ! The relative time compared with the tidal reference [T ~> s]
-  type(grid_core_type), pointer :: Gcore ! Persistent copies of the core ocean grid fields
-
-  Gcore => grid_core(G)
-  sal_opts => SAL_off ; tide_opts => tides_off ; now = 0.0
-  if (CS%Analytic_FV_PGF) then
-    if (associated(CS%PressureForce_FV%SAL_CSp)) sal_opts => CS%PressureForce_FV%SAL_CSp%SAL_scalar_CS
-    if (associated(CS%PressureForce_FV%tides_CSp)) tide_opts => CS%PressureForce_FV%tides_CSp%tidal_opts_CS
-  else
-    if (associated(CS%PressureForce_Mont%SAL_CSp)) sal_opts => CS%PressureForce_Mont%SAL_CSp%SAL_scalar_CS
-  endif
-
-  if (CS%Analytic_FV_PGF) then
-    if (GV%Boussinesq) then
+  if (Analytic_FV_PGF) then
+    if (Boussinesq) then
       call PressureForce_FV_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, bxUintf, bxVintf, h_a, tv_a, &
-                                  PFu_a, PFv_a, G%Domain, G%Z_ref, G%Domain%symmetric, G%HI%turns, US%RL2_T2_to_Pa, &
-                                  US%R_to_kg_m3, US%Z_to_m, Gcore, CS%PressureForce_FV%PF_vgrid_consts_CS, &
-                                  CS%PressureForce_FV%PF_FV_opts_CS, sal_opts, CS%PressureForce_FV%SAL_CSp, &
-                                  associated(ALE_CSp), AD_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
-                                  e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, MassWt_v_a, p_stanley_a, rho_pgf_a, &
-                                  rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+                                  PFu_a, PFv_a, Domain, Z_ref, symmetric, turns, RL2_T2_to_Pa, R_to_kg_m3, Z_to_m, &
+                                  Gcore, FV_vgrid, FV_opts, sal_opts, SAL_CSp, have_ALE, AD_a, p_atm_a, e_sal_a, &
+                                  e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
+                                  MassWt_v_a, p_stanley_a, rho_pgf_a, rho_stanley_pgf_a, T_t_a, T_b_a, S_t_a, S_b_a, &
+                                  pbce_a, eta_a)
     else
-      if (CS%PressureForce_FV%PF_FV_opts_CS%tides) then
-        if (.not.((CS%PressureForce_FV%PF_FV_opts_CS%tides_answer_date>20230630) .or. &
-                  (.not.GV%semi_Boussinesq))) &
-          now = tidal_forcing_time(CS%PressureForce_FV%Time, US, CS%PressureForce_FV%tides_CSp)
-      endif
-      call PressureForce_FV_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxUintf, bxVintf, h_a, &
-                                     tv_a, PFu_a, PFv_a, Gcore, G%Domain, G%Z_ref, G%Domain%symmetric, G%HI%turns, &
-                                     US%L_T_to_m_s, US%RL2_T2_to_Pa, US%Z_to_m, &
-                                     CS%PressureForce_FV%PF_vgrid_consts_CS, CS%PressureForce_FV%PF_FV_opts_CS, &
-                                     sal_opts, CS%PressureForce_FV%SAL_CSp, tide_opts, now, associated(ALE_CSp), AD_a, &
-                                     p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, e_sal_diag_a, MassWt_u_a, &
-                                     MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, eta_a)
+      call PressureForce_FV_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxUintf, bxVintf, &
+                                     h_a, tv_a, PFu_a, PFv_a, Gcore, Domain, Z_ref, symmetric, turns, L_T_to_m_s, &
+                                     RL2_T2_to_Pa, Z_to_m, FV_vgrid, FV_opts, sal_opts, SAL_CSp, tide_opts, now, &
+                                     have_ALE, AD_a, p_atm_a, e_tidal_eq_a, e_tidal_sal_a, e_sal_and_tide_a, &
+                                     e_sal_diag_a, MassWt_u_a, MassWt_v_a, T_t_a, T_b_a, S_t_a, S_b_a, pbce_a, &
+                                     eta_a)
     endif
   else
-    if (GV%Boussinesq) then
-      call PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
-                                    CS%PressureForce_Mont%PF_vgrid_consts_CS, CS%PressureForce_Mont%PF_Mont_opts_CS, &
-                                    CS%PressureForce_Mont%PFu_bc, CS%PressureForce_Mont%PFv_bc, p_atm_a, e_sal_a, &
+    if (Boussinesq) then
+      call PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, &
+                                    Gcore, Mont_vgrid, Mont_opts, PFu_bc_a, PFv_bc_a, p_atm_a, e_sal_a, &
                                     e_tidal_eq_a, e_tidal_sal_a, pbce_a, eta_a)
     else
-      call PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, h_a, tv_a, &
-                                       PFu_a, PFv_a, Gcore, CS%PressureForce_Mont%PF_vgrid_consts_CS, G%Domain, &
-                                       US%Z_to_m, CS%PressureForce_Mont%PF_Mont_opts_CS, sal_opts, &
-                                       CS%PressureForce_Mont%SAL_CSp, CS%PressureForce_Mont%PFu_bc, &
-                                       CS%PressureForce_Mont%PFv_bc, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
+      call PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, h_a, &
+                                       tv_a, PFu_a, PFv_a, Gcore, Mont_vgrid, Domain, Z_to_m, Mont_opts, sal_opts, &
+                                       SAL_CSp, PFu_bc_a, PFv_bc_a, p_atm_a, e_sal_a, e_tidal_eq_a, e_tidal_sal_a, &
                                        pbce_a, eta_a)
     endif
   endif
