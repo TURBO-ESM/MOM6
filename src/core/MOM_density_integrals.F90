@@ -13,8 +13,8 @@ use array_mod,            only : RealArray_t, RealArray_C
 use box_mod,              only : Box_t, Box_C
 use MOM_EOS,              only : EOS_type
 use MOM_EOS,              only : EOS_quadrature, EOS_domain
-use MOM_EOS,              only : analytic_int_density_dz
-use MOM_EOS,              only : analytic_int_specific_vol_dp
+use MOM_EOS_containers,   only : analytic_int_density_dz
+use MOM_EOS_containers,   only : analytic_int_specific_vol_dp
 use MOM_EOS,              only : calculate_density
 use MOM_EOS,              only : calculate_spec_vol
 use MOM_EOS,              only : calculate_specific_vol_derivs
@@ -538,6 +538,69 @@ end type PressureForce_tv_C
                                                              !! of T/S unless one side smaller than h_nv (i.e. vanished)
       real(c_double), intent(in), value  :: p_nv                  !< Nonvanished pressure [R L2 T-2 ~> Pa]
     end subroutine turbotmp_diagnose_mass_weight_p_bridge
+
+    !> Bridge for the int_density_dz_generic_plm subroutine
+    subroutine turbotmp_int_density_dz_generic_plm_bridge(bxH0, bxQ0, bxU0, bxV0, bxHface, tv, T_t, T_b, S_t, S_b, e, &
+                                                          rho_ref, rho_0, G_e, dz_subroundoff, bathyT, EOS, &
+                                                          use_stanley_eos, dpa, intz_dpa, intx_dpa, inty_dpa, &
+                                                          MassWghtInterp, use_inaccurate_form, Z_0p, &
+                                                          MassWghtInterpVanOnly, h_nv) bind(C)
+      use iso_c_binding, only : c_bool, c_double, c_int
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_EOS_containers, only : EOS_C
+      import :: PressureForce_tv_C
+      implicit none
+      type(Box_C), intent(in)              :: bxH0                  !< The h-point box of the whole column,
+                                                                    !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)              :: bxQ0                  !< The B-grid-index box of the whole column,
+                                                                    !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)              :: bxU0                  !< The u-point box of the whole column,
+                                                                    !! [IscB:IecB, jsc:jec, 1:nz]
+      type(Box_C), intent(in)              :: bxV0                  !< The v-point box of the whole column,
+                                                                    !! [isc:iec, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)              :: bxHface               !< h-points on both sides of the u and v faces,
+                                                                    !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(PressureForce_tv_C), intent(in) :: tv                    !< Thermodynamic variables
+      type(RealArray_C), intent(in)        :: T_t                   !< Potential temperature at the cell top [C ~> degC]
+      type(RealArray_C), intent(in)        :: T_b                   !< Potential temperature at the cell bottom
+                                                                    !! [C ~> degC]
+      type(RealArray_C), intent(in)        :: S_t                   !< Salinity at the cell top [S ~> ppt]
+      type(RealArray_C), intent(in)        :: S_b                   !< Salinity at the cell bottom [S ~> ppt]
+      type(RealArray_C), intent(in)        :: e                     !< Height of interfaces [Z ~> m]
+      real(c_double), intent(in), value    :: rho_ref               !< A mean density [R ~> kg m-3], that is subtracted
+                                                                !! out to reduce the magnitude of each of the integrals.
+      real(c_double), intent(in), value    :: rho_0                 !< A density
+                                                                    !! [R ~> kg m-3], that is used to calculate
+                                                     !! the pressure (as p~=-z*rho_0*G_e) used in the equation of state.
+      real(c_double), intent(in), value    :: G_e                   !< The Earth's gravitational acceleration
+                                                                    !! [L2 Z-1 T-2 ~> m s-2]
+      real(c_double), intent(in), value    :: dz_subroundoff        !< A minuscule thickness change [Z ~> m]
+      type(RealArray_C), intent(in)        :: bathyT                !< The depth of the bathymetry [Z ~> m]
+      type(EOS_C), intent(in)              :: EOS                   !< Equation of state structure
+      logical(c_bool), intent(in), value   :: use_stanley_eos       !< If true, turn on Stanley SGS T variance
+                                                                    !! parameterization
+      type(RealArray_C), intent(inout)     :: dpa                   !< The change in the pressure anomaly across the
+                                                                    !! layer [R L2 T-2 ~> Pa]
+      type(RealArray_C), intent(inout)     :: intz_dpa              !< The integral through the thickness of the layer
+                                                                    !! of
+                                                                  !! the pressure anomaly relative to the anomaly at the
+                                                                    !! top of the layer [R L2 Z T-2 ~> Pa m]
+      type(RealArray_C), intent(inout)     :: intx_dpa              !< The integral in x of the difference between the
+                                                                  !! pressure anomaly at the top and bottom of the layer
+                                                                    !! divided by the x grid spacing [R L2 T-2 ~> Pa]
+      type(RealArray_C), intent(inout)     :: inty_dpa              !< The integral in y of the difference between the
+                                                                  !! pressure anomaly at the top and bottom of the layer
+                                                                    !! divided by the y grid spacing [R L2 T-2 ~> Pa]
+      integer(c_int), intent(in), value    :: MassWghtInterp        !< A flag indicating whether and how to use
+                                                                    !! mass weighting to interpolate T/S in integrals
+      logical(c_bool), intent(in), value   :: use_inaccurate_form   !< If true, uses an inaccurate form of
+                                                                  !! density anomalies, as was used prior to March 2018.
+      type(RealArray_C), intent(in)        :: Z_0p                  !< The height at which the pressure is 0 [Z ~> m]
+      logical(c_bool), intent(in), value   :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+                                                             !! of T/S unless one side smaller than h_nv (i.e. vanished)
+      real(c_double), intent(in), value    :: h_nv                  !< Nonvanished height [Z ~> m]
+    end subroutine turbotmp_int_density_dz_generic_plm_bridge
   end interface
 
 contains
@@ -1178,9 +1241,9 @@ end subroutine int_density_dz_generic_pcm
 
 !> Compute pressure gradient force integrals by quadrature for the case where
 !! T and S are linear profiles.
-subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
-                                      rho_0, G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
-                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
+subroutine int_density_dz_generic_plm_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                      rho_ref, rho_0, G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, &
+                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
                                       MassWghtInterpVanOnly, h_nv)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
   type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
@@ -1310,6 +1373,162 @@ subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t
 
 
   call z0pres_a%free()
+
+end subroutine int_density_dz_generic_plm_fortran
+
+!> Runs int_density_dz_generic_plm_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the INT_DENSITY_DZ_GENERIC_PLM_MODE environment variable.
+subroutine int_density_dz_generic_plm(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, rho_ref, &
+                                      rho_0, G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, dpa_a, intz_dpa_a, &
+                                      intx_dpa_a, inty_dpa_a, MassWghtInterp, use_inaccurate_form, Z_0p_a, &
+                                      MassWghtInterpVanOnly, h_nv)
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(PressureForce_tv_type), intent(in) :: tv_a !< Thermodynamic variables
+  type(RealArray_t),    intent(in)  :: T_t_a !< Potential temperature at the cell top [C ~> degC]
+  type(RealArray_t),    intent(in)  :: T_b_a !< Potential temperature at the cell bottom [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_t_a !< Salinity at the cell top [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: S_b_a !< Salinity at the cell bottom [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
+  real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is subtracted
+                                           !! out to reduce the magnitude of each of the integrals.
+  real,                 intent(in)  :: rho_0 !< A density [R ~> kg m-3], that is used to calculate
+                                           !! the pressure (as p~=-z*rho_0*G_e) used in the equation of state.
+  real,                 intent(in)  :: G_e !< The Earth's gravitational acceleration [L2 Z-1 T-2 ~> m s-2]
+  real,                 intent(in)  :: dz_subroundoff !< A minuscule thickness change [Z ~> m]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
+  logical,              intent(in) :: use_stanley_eos !< If true, turn on Stanley SGS T variance parameterization
+  type(RealArray_t),    intent(inout) :: dpa_a !< The change in the pressure anomaly across the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The integral through the thickness of the layer of
+                                           !! the pressure anomaly relative to the anomaly at the
+                                           !! top of the layer [R L2 Z T-2 ~> Pa m]
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
+                                           !! pressure anomaly at the top and bottom of the layer
+                                           !! divided by the x grid spacing [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
+                                           !! pressure anomaly at the top and bottom of the layer
+                                           !! divided by the y grid spacing [R L2 T-2 ~> Pa]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+                                           !! mass weighting to interpolate T/S in integrals
+  logical,              intent(in)  :: use_inaccurate_form !< If true, uses an inaccurate form of
+                                           !! density anomalies, as was used prior to March 2018.
+  logical,              intent(in)  :: MassWghtInterpVanOnly !< If true, does not do mass weighting
+                                           !! of T/S unless one side smaller than h_nv (i.e. vanished)
+  real,                 intent(in)  :: h_nv !< Nonvanished height [Z ~> m]
+  type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHface_c
+  type(RealArray_C)  :: T_t_c, T_b_c, S_t_c, S_b_c, e_c, bathyT_c, dpa_c, intz_dpa_c, intx_dpa_c, inty_dpa_c, Z_0p_c
+  logical(c_bool)    :: use_stanley_eos_c, use_inaccurate_form_c, MassWghtInterpVanOnly_c
+  type(PressureForce_tv_C) :: tv_cdesc
+  type(EOS_C)        :: EOS_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "int_density_dz_generic_plm"
+  mode = getenv_mode("INT_DENSITY_DZ_GENERIC_PLM_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHface", bxHface)
+        call record_PressureForce_tv(rec, "_tv", tv_a, "")
+        call record_PressureForce_tv(rec, "_tv", tv_a, "_before")
+        call rec%add("_T_t", T_t_a)
+        call rec%add("_T_b", T_b_a)
+        call rec%add("_S_t", S_t_a)
+        call rec%add("_S_b", S_b_a)
+        call rec%add("_e", e_a)
+        call rec%add("_rho_ref", rho_ref)
+        call rec%add("_rho_0", rho_0)
+        call rec%add("_G_e", G_e)
+        call rec%add("_dz_subroundoff", dz_subroundoff)
+        call rec%add("_bathyT", bathyT_a)
+        call record_EOS(rec, "_EOS", EOS)
+        call rec%add("_use_stanley_eos", use_stanley_eos)
+        call rec%add("_dpa_before", dpa_a)
+        call rec%add("_intz_dpa_before", intz_dpa_a)
+        call rec%add("_intx_dpa_before", intx_dpa_a)
+        call rec%add("_inty_dpa_before", inty_dpa_a)
+        call rec%add("_MassWghtInterp", MassWghtInterp)
+        call rec%add("_use_inaccurate_form", use_inaccurate_form)
+        call rec%add("_Z_0p", Z_0p_a)
+        call rec%add("_MassWghtInterpVanOnly", MassWghtInterpVanOnly)
+        call rec%add("_h_nv", h_nv)
+      endif
+
+      call int_density_dz_generic_plm_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                              rho_ref, rho_0, G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, &
+                                              dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, &
+                                              use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, h_nv)
+
+      if (capture) then
+        call rec%add("_dpa_after", dpa_a)
+        call rec%add("_intz_dpa_after", intz_dpa_a)
+        call rec%add("_intx_dpa_after", intx_dpa_a)
+        call rec%add("_inty_dpa_after", inty_dpa_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHface_c = bxHface%to_c()
+      tv_cdesc = PressureForce_tv_to_c(tv_a)
+      T_t_c = T_t_a%to_c()
+      T_b_c = T_b_a%to_c()
+      S_t_c = S_t_a%to_c()
+      S_b_c = S_b_a%to_c()
+      e_c = e_a%to_c()
+      bathyT_c = bathyT_a%to_c()
+      EOS_cdesc = EOS_to_c(EOS)
+      use_stanley_eos_c = use_stanley_eos
+      dpa_c = dpa_a%to_c()
+      intz_dpa_c = intz_dpa_a%to_c()
+      intx_dpa_c = intx_dpa_a%to_c()
+      inty_dpa_c = inty_dpa_a%to_c()
+      use_inaccurate_form_c = use_inaccurate_form
+      Z_0p_c = Z_0p_a%to_c()
+      MassWghtInterpVanOnly_c = MassWghtInterpVanOnly
+      call turbotmp_int_density_dz_generic_plm_bridge(bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHface_c, tv_cdesc, T_t_c, &
+                                                      T_b_c, S_t_c, S_b_c, e_c, rho_ref, rho_0, G_e, dz_subroundoff, &
+                                                      bathyT_c, EOS_cdesc, use_stanley_eos_c, dpa_c, intz_dpa_c, &
+                                                      intx_dpa_c, inty_dpa_c, int(MassWghtInterp, c_int), &
+                                                      use_inaccurate_form_c, Z_0p_c, MassWghtInterpVanOnly_c, h_nv)
+#endif
+
+    case default
+      call int_density_dz_generic_plm_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, tv_a, T_t_a, T_b_a, S_t_a, S_b_a, e_a, &
+                                              rho_ref, rho_0, G_e, dz_subroundoff, bathyT_a, EOS, use_stanley_eos, &
+                                              dpa_a, intz_dpa_a, intx_dpa_a, inty_dpa_a, MassWghtInterp, &
+                                              use_inaccurate_form, Z_0p_a, MassWghtInterpVanOnly, h_nv)
+
+  end select
 
 end subroutine int_density_dz_generic_plm
 
