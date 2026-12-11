@@ -396,17 +396,29 @@ Past two such optionals the branches explode: stop and ask (or see
 
 The pointer keeps the original name so the math needs no edit.
 
+**Box dummies first (user convention, 2026-12-01).** `Box_t` iteration boxes are the first
+arguments of every interface that takes them (subroutine, `_fortran` implementation, dispatcher shim,
+`bind(C)` interface, and every call), in `bxH, bxQ, bxU, bxV` order (whole-column `bxH0, bxQ0`
+likewise), then any other boxes; everything else follows in its existing order. A skill that adds a
+box dummy puts it there, never in the slot of the argument it replaces (e.g. `G`/`HI`). Reordering an
+already-bridged routine changes its C++ prototype too: do it only as its own coordinated step.
+
 **Doc comments.** Every existing `!<` comment survives verbatim (wording, units, punctuation),
 including when a two-line declaration collapses to one — record it before rewriting the
 declaration (see the STANDING RULE). Every new dummy gets a new `!<` comment describing its
 physical meaning (a missing one breaks the Doxygen check). Comments not attached to a dummy stay
 as they are.
 
-**Line limit.** Keep every added or changed line within the file's established width and never
-over 132 characters for code (MOM6 CI, `.testing/trailer.py`). Wrap with `&` or `!!`; never
-shorten a comment, or drop or rename an argument, to fit. The same CI check rejects trailing
-whitespace on any line; removing a statement from a `;`-joined line is the usual way to leave
-some. Every skill's format check covers both (`grep -nE '[[:space:]]+$'` must find nothing).
+**Line limit: 120 characters for every line, comments included.** MOM6 CI runs
+`.testing/trailer.py -e TEOS10 -l 120 src config_src` (`.github/workflows/verify-linux.yml`), which
+rejects any whole line over 120 characters, code or comment (`Line length exceeded`); its separate
+132 limit on the code part before `!` never binds once 120 holds. A doc comment re-aligned under a
+longer `!<`, or a `!!` continuation copied to a deeper indent, is the usual way to break it. Wrap
+with `&` or `!!` (move line breaks only); never shorten a comment, or drop or rename an argument, to
+fit. The same CI check rejects trailing whitespace and tabs on any line; removing a statement from
+a `;`-joined line is the usual way to leave some. Every skill's format check runs the CI script
+itself on each touched file, `.testing/trailer.py -e TEOS10 -l 120 <file>` (exit 0, no output),
+rather than a hand-written length or whitespace grep.
 
 **No commentary about the conversion.** Never add comments such as `! Containers for X` or
 `! Must be nullified`; the diff is mechanism, not narration.

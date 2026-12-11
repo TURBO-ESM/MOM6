@@ -1,12 +1,21 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
+
+#include <do_concurrent_compat.h>
 
 !> The equation of state using the Wright 1997 expressions with full range of data.
 module MOM_EOS_Wright_full
 
 use MOM_EOS_base_type, only : EOS_base
-use MOM_hor_index, only : hor_index_type
+use array_mod, only : RealArray_t, RealArray_C
+use box_mod, only : Box_t, Box_C
+use MOM_error_handler, only : is_root_pe
+use iso_c_binding, only : c_int, c_null_char
+use posix, only : mkdir_posix
+use turbotmp_helperF, only : getenv_mode, io_recorder, already_recorded, mark_recorded, TIMH_runAMREX, TIMH_capture
+use turbotmp_helperF, only : TIMH_runFORTRAN
 
 implicit none ; private
 
@@ -66,6 +75,123 @@ contains
   procedure :: calculate_spec_vol_array => calculate_spec_vol_array_Wright_full
 
 end type Wright_full_EOS
+
+  !----------------------------------------
+  ! C interface (bridge to C++)
+  !----------------------------------------
+  interface
+    !> Bridge for the int_density_dz_wright_full subroutine
+    subroutine turbotmp_int_density_dz_wright_full_bridge(bxH0, bxU0, bxV0, bxHface, T, S, e, rho_ref, rho_0, G_e, &
+                                                          dpa, intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, &
+                                                          MassWghtInterp, rho_scale, pres_scale, temp_scale, &
+                                                          saln_scale, Z_0p) bind(C)
+      use iso_c_binding, only : c_double, c_int
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      implicit none
+      type(Box_C), intent(in)           :: bxH0           !< The h-point box of the whole column,
+                                                          !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)           :: bxU0           !< The u-point box of the whole column,
+                                                          !! [IscB:IecB, jsc:jec, 1:nz]
+      type(Box_C), intent(in)           :: bxV0           !< The v-point box of the whole column,
+                                                          !! [isc:iec, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)           :: bxHface        !< h-points on both sides of the u and v faces,
+                                                          !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(RealArray_C), intent(in)     :: T              !< Potential temperature relative to the surface
+                                                          !! [C ~> degC].
+      type(RealArray_C), intent(in)     :: S              !< Salinity [S ~> PSU].
+      type(RealArray_C), intent(in)     :: e              !< Height of interfaces [Z ~> m]
+      real(c_double), intent(in), value :: rho_ref        !< A mean density [R ~> kg m-3], that is subtracted
+                                                          !! out to reduce the magnitude of each of the integrals.
+                                                          !! (The pressure is calculated as p~=-z*rho_0*G_e.)
+      real(c_double), intent(in), value :: rho_0          !< Density [R ~> kg m-3], that is used
+                                                          !! to calculate the pressure (as p~=-z*rho_0*G_e)
+                                                          !! used in the equation of state.
+      real(c_double), intent(in), value :: G_e            !< The Earth's gravitational acceleration
+                                                          !! [L2 Z-1 T-2 ~> m s-2].
+      type(RealArray_C), intent(inout)  :: dpa            !< The change in the pressure anomaly across the
+                                                          !! layer [R L2 T-2 ~> Pa].
+      type(RealArray_C), intent(inout)  :: intz_dpa       !< The integral through the thickness of the layer
+                                                          !! of the pressure anomaly relative to the anomaly
+                                                          !! at the top of the layer [R Z L2 T-2 ~> Pa m].
+      type(RealArray_C), intent(inout)  :: intx_dpa       !< The integral in x of the difference between the
+                                                          !! pressure anomaly at the top and bottom of the
+                                                          !! layer divided by the x grid spacing [R L2 T-2 ~> Pa].
+      type(RealArray_C), intent(inout)  :: inty_dpa       !< The integral in y of the difference between the
+                                                          !! pressure anomaly at the top and bottom of the
+                                                          !! layer divided by the y grid spacing [R L2 T-2 ~> Pa].
+      type(RealArray_C), intent(in)     :: bathyT         !< The depth of the bathymetry [Z ~> m].
+      type(RealArray_C), intent(in)     :: SSH            !< The sea surface height [Z ~> m]
+      real(c_double), intent(in), value :: dz_neglect     !< A miniscule thickness change [Z ~> m].
+      integer(c_int), intent(in), value :: MassWghtInterp !< A flag indicating whether and how to use
+                                                          !! mass weighting to interpolate T/S in integrals
+      real(c_double), intent(in), value :: rho_scale      !< A multiplicative factor by which to scale density
+                                                          !! from kg m-3 to the desired units [R m3 kg-1 ~> 1]
+      real(c_double), intent(in), value :: pres_scale     !< A multiplicative factor to convert pressure
+                                                          !! into Pa [Pa T2 R-1 L-2 ~> 1].
+      real(c_double), intent(in), value :: temp_scale     !< A multiplicative factor by which to scale
+                                                          !! temperature into degC [degC C-1 ~> 1]
+      real(c_double), intent(in), value :: saln_scale     !< A multiplicative factor to convert pressure
+                                                          !! into PSU [PSU S-1 ~> 1].
+      type(RealArray_C), intent(in)     :: Z_0p           !< The height at which the pressure is 0 [Z ~> m]
+    end subroutine turbotmp_int_density_dz_wright_full_bridge
+
+    !> Bridge for the int_spec_vol_dp_wright_full subroutine
+    subroutine turbotmp_int_spec_vol_dp_wright_full_bridge(bxH0, bxU0, bxV0, bxHdza, T, S, p, spv_ref, dza, intp_dza, &
+                                                           intx_dza, inty_dza, bathyP, P_surf, dP_neglect, &
+                                                           MassWghtInterp, SV_scale, pres_scale, temp_scale, &
+                                                           saln_scale) bind(C)
+      use iso_c_binding, only : c_double, c_int
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      implicit none
+      type(Box_C), intent(in)           :: bxH0           !< The h-point box of the whole column,
+                                                          !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)           :: bxU0           !< The u-point box of the whole column,
+                                                          !! [IscB:IecB, jsc:jec, 1:nz]
+      type(Box_C), intent(in)           :: bxV0           !< The v-point box of the whole column,
+                                                          !! [isc:iec, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)           :: bxHdza         !< h-points where dza is computed,
+                                                !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in
+                                                     !! i if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is
+                                                          !! computed
+      type(RealArray_C), intent(in)     :: T              !< Potential temperature relative to the surface
+                                                          !! [C ~> degC].
+      type(RealArray_C), intent(in)     :: S              !< Salinity [S ~> PSU].
+      type(RealArray_C), intent(in)     :: p              !< Interface pressures [R L2 T-2 ~> Pa].
+      real(c_double), intent(in), value :: spv_ref        !< A mean specific volume that is subtracted out
+                                                   !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1].
+                                                 !! The calculation is mathematically identical with different values of
+                                                          !! spv_ref, but this reduces the effects of roundoff.
+      type(RealArray_C), intent(inout)  :: dza            !< The change in the geopotential anomaly across
+                                                          !! the layer [L2 T-2 ~> m2 s-2].
+      type(RealArray_C), intent(inout)  :: intp_dza       !< The integral in pressure through the layer of
+                                                          !! the geopotential anomaly relative to the anomaly
+                                                          !! at the bottom of the layer [R L4 T-4 ~> Pa m2 s-2]
+      type(RealArray_C), intent(inout)  :: intx_dza       !< The integral in x of the difference between the
+                                                          !! geopotential anomaly at the top and bottom of
+                                                          !! the layer divided by the x grid spacing
+                                                          !! [L2 T-2 ~> m2 s-2].
+      type(RealArray_C), intent(inout)  :: inty_dza       !< The integral in y of the difference between the
+                                                          !! geopotential anomaly at the top and bottom of
+                                                          !! the layer divided by the y grid spacing
+                                                          !! [L2 T-2 ~> m2 s-2].
+      type(RealArray_C), intent(in)     :: bathyP         !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
+      type(RealArray_C), intent(in)     :: P_surf         !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
+      real(c_double), intent(in), value :: dP_neglect     !< A miniscule pressure change with
+                                                          !! the same units as p_t [R L2 T-2 ~> Pa]
+      integer(c_int), intent(in), value :: MassWghtInterp !< A flag indicating whether and how to use
+                                                          !! mass weighting to interpolate T/S in integrals
+      real(c_double), intent(in), value :: SV_scale       !< A multiplicative factor by which to scale specific
+                                                          !! volume from m3 kg-1 to the desired units [kg m-3 R-1 ~> 1]
+      real(c_double), intent(in), value :: pres_scale     !< A multiplicative factor to convert pressure
+                                                          !! into Pa [Pa T2 R-1 L-2 ~> 1].
+      real(c_double), intent(in), value :: temp_scale     !< A multiplicative factor by which to scale
+                                                          !! temperature into degC [degC C-1 ~> 1]
+      real(c_double), intent(in), value :: saln_scale     !< A multiplicative factor to convert pressure
+                                                          !! into PSU [PSU S-1 ~> 1].
+    end subroutine turbotmp_int_spec_vol_dp_wright_full_bridge
+  end interface
 
 contains
 
@@ -394,19 +520,20 @@ end subroutine EoS_fit_range_Wright_full
 !! Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's rule
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_density_dz_wright_full(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
-                                 dpa, intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, &
-                                 MassWghtInterp, rho_scale, pres_scale, temp_scale, saln_scale, Z_0p)
-  type(hor_index_type), intent(in)  :: HI       !< The horizontal index type for the arrays.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: T        !< Potential temperature relative to the surface
+subroutine int_density_dz_wright_full_fortran(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
+                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                      rho_scale, pres_scale, temp_scale, saln_scale, Z_0p_a)
+  type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0     !< The u-point box of the whole column,
+                                                !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0     !< The v-point box of the whole column,
+                                                !! [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface  !< h-points on both sides of the u and v faces,
+                                               !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
                                                 !! [C ~> degC].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: S        !< Salinity [S ~> PSU].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z_t      !< Height at the top of the layer in depth units [Z ~> m].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: z_b      !< Height at the top of the layer [Z ~> m].
+  type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
+  type(RealArray_t),    intent(in)  :: e_a      !< Height of interfaces [Z ~> m]
   real,                 intent(in)  :: rho_ref  !< A mean density [R ~> kg m-3], that is subtracted
                                                 !! out to reduce the magnitude of each of the integrals.
                                                 !! (The pressure is calculated as p~=-z*rho_0*G_e.)
@@ -415,44 +542,38 @@ subroutine int_density_dz_wright_full(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
                                                 !! used in the equation of state.
   real,                 intent(in)  :: G_e      !< The Earth's gravitational acceleration
                                                 !! [L2 Z-1 T-2 ~> m s-2].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(inout) :: dpa    !< The change in the pressure anomaly across the
+  type(RealArray_t),    intent(inout) :: dpa_a  !< The change in the pressure anomaly across the
                                                 !! layer [R L2 T-2 ~> Pa].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intz_dpa !< The integral through the thickness of the layer
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The integral through the thickness of the layer
                                                 !! of the pressure anomaly relative to the anomaly
                                                 !! at the top of the layer [R Z L2 T-2 ~> Pa m].
-  real, dimension(HI%IsdB:HI%IedB,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intx_dpa !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
                                                 !! pressure anomaly at the top and bottom of the
                                                 !! layer divided by the x grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(HI%isd:HI%ied,HI%JsdB:HI%JedB), &
-              optional, intent(inout) :: inty_dpa !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
                                                 !! pressure anomaly at the top and bottom of the
                                                 !! layer divided by the y grid spacing [R L2 T-2 ~> Pa].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: bathyT   !< The depth of the bathymetry [Z ~> m].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: SSH       !< The sea surface height [Z ~> m]
-  real,       optional, intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m].
+  type(RealArray_t),    intent(in)  :: SSH_a     !< The sea surface height [Z ~> m]
+  real,                 intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
-  real,       optional, intent(in)  :: rho_scale !< A multiplicative factor by which to scale density
+  real,                 intent(in)  :: rho_scale !< A multiplicative factor by which to scale density
                                                  !! from kg m-3 to the desired units [R m3 kg-1 ~> 1]
-  real,       optional, intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
                                                  !! into Pa [Pa T2 R-1 L-2 ~> 1].
-  real,       optional, intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
+  real,                 intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
                             !! temperature into degC [degC C-1 ~> 1]
-  real,       optional, intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
                             !! into PSU [PSU S-1 ~> 1].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: Z_0p      !< The height at which the pressure is 0 [Z ~> m]
+  type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
 
   ! Local variables
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: al0_2d ! A term in the Wright EOS [m3 kg-1]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: p0_2d  ! A term in the Wright EOS [Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: lambda_2d ! A term in the Wright EOS [m2 s-2]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: z0pres ! The height at which the pressure is zero [Z ~> m]
+  integer :: kstart, kend ! The first and last layers to work on, the k-range of bxH0
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: al0_2d ! A term in the Wright EOS [m3 kg-1]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: p0_2d  ! A term in the Wright EOS [Pa]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: lambda_2d ! A term in the Wright EOS [m2 s-2]
+  real, dimension(e_a%lb(1):e_a%ub(1),e_a%lb(2):e_a%ub(2)) :: z0pres ! The height at which the pressure is zero [Z ~> m]
   real :: al0        ! A term in the Wright EOS [m3 kg-1]
   real :: p0         ! A term in the Wright EOS [Pa]
   real :: lambda     ! A term in the Wright EOS [m2 s-2]
@@ -494,170 +615,337 @@ subroutine int_density_dz_wright_full(T, S, z_t, z_b, rho_ref, rho_0, G_e, HI, &
   logical :: top_massWeight ! Indicates whether to do mass weighting the sea surface
   real, parameter :: C1_3 = 1.0/3.0, C1_7 = 1.0/7.0    ! Rational constants [nondim]
   real, parameter :: C1_9 = 1.0/9.0, C1_90 = 1.0/90.0  ! Rational constants [nondim]
-  integer :: is, ie, js, je, Isq, Ieq, Jsq, Jeq, i, j, m
+  integer :: i, j, m
+  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
+  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> PSU]
+  real, dimension(:,:), contiguous, pointer :: dpa ! Layer k of dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: intz_dpa ! Layer k of intz_dpa_a [R Z L2 T-2 ~> Pa m]
+  real, dimension(:,:), contiguous, pointer :: intx_dpa ! Layer k of intx_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: inty_dpa ! Layer k of inty_dpa_a [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: bathyT ! bathyT_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: SSH ! SSH_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: Z_0p ! Z_0p_a viewed as an array [Z ~> m]
+  real, dimension(:,:), contiguous, pointer :: z_t ! Height at the top of the layer in depth units [Z ~> m].
+  real, dimension(:,:), contiguous, pointer :: z_b ! Height at the top of the layer [Z ~> m].
+  integer :: k   ! Layer index to calculate integrals for
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
-  ! These array bounds work for the indexing convention of the input arrays, but
-  ! on the computational domain defined for the output arrays.
-  Isq = HI%IscB ; Ieq = HI%IecB
-  Jsq = HI%JscB ; Jeq = HI%JecB
-  is = HI%isc ; ie = HI%iec
-  js = HI%jsc ; je = HI%jec
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
+  nullify(intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, Z_0p)
+  if (bathyT_a%associated()) call bathyT_a%view(bathyT)
+  if (SSH_a%associated()) call SSH_a%view(SSH)
+  if (Z_0p_a%associated()) call Z_0p_a%view(Z_0p)
+  do k=kstart,kend
+    call e_a%view(view3d)
+    z_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    z_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+    call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call dpa_a%view(view3d) ; dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    if (intz_dpa_a%associated()) then
+      call intz_dpa_a%view(view3d) ; intz_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
+    if (intx_dpa_a%associated()) then
+      call intx_dpa_a%view(view3d) ; intx_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
+    if (inty_dpa_a%associated()) then
+      call inty_dpa_a%view(view3d) ; inty_dpa(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
 
-  if (present(pres_scale)) then
+    ! These array bounds work for the indexing convention of the input arrays, but
+    ! on the computational domain defined for the output arrays.
+
     GxRho = pres_scale * G_e * rho_0 ; g_Earth = pres_scale * G_e
     Pa_to_RL2_T2 = 1.0 / pres_scale
-  else
-    GxRho = G_e * rho_0 ; g_Earth = G_e
-    Pa_to_RL2_T2 = 1.0
-  endif
-  if (present(rho_scale)) then
     g_Earth = g_Earth * rho_scale
     rho_ref_mks = rho_ref / rho_scale ; I_Rho = rho_scale / rho_0
-  else
-    rho_ref_mks = rho_ref ; I_Rho = 1.0 / rho_0
-  endif
-  if (present(Z_0p)) then
-    do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-      z0pres(i,j) = Z_0p(i,j)
-    enddo ; enddo
-  else
-    z0pres(:,:) = 0.0
-  endif
-
-  a1s = a1 ; a2s = a2
-  b1s = b1 ; b2s = b2 ; b3s = b3 ; b4s = b4 ; b5s = b5
-  c1s = c1 ; c2s = c2 ; c3s = c3 ; c4s = c4 ; c5s = c5
-
-  if (present(temp_scale)) then ; if (temp_scale /= 1.0) then
-    a1s = a1s * temp_scale
-    b1s = b1s * temp_scale    ; b2s = b2s * temp_scale**2
-    b3s = b3s * temp_scale**3 ; b5s = b5s * temp_scale
-    c1s = c1s * temp_scale    ; c2s = c2s * temp_scale**2
-    c3s = c3s * temp_scale**3 ; c5s = c5s * temp_scale
-  endif ; endif
-
-  if (present(saln_scale)) then ; if (saln_scale /= 1.0) then
-    a2s = a2s * saln_scale
-    b4s = b4s * saln_scale ; b5s = b5s * saln_scale
-    c4s = c4s * saln_scale ; c5s = c5s * saln_scale
-  endif ; endif
-
-  do_massWeight = .false. ; top_massWeight = .false.
-  if (present(MassWghtInterp)) then
-    do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-    top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-  endif
-
-  do j=Jsq,Jeq+1 ; do i=Isq,Ieq+1
-    al0_2d(i,j) = a0 + (a1s*T(i,j) + a2s*S(i,j))
-    p0_2d(i,j) = b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) )
-    lambda_2d(i,j) = c0 + ( c4s*S(i,j) + T(i,j) * (c1s + (T(i,j)*(c2s + c3s*T(i,j)) + c5s*S(i,j))) )
-
-    al0 = al0_2d(i,j) ; p0 = p0_2d(i,j) ; lambda = lambda_2d(i,j)
-
-    dz = z_t(i,j) - z_b(i,j)
-    p_ave = -GxRho*(0.5*(z_t(i,j)+z_b(i,j)) - z0pres(i,j))
-
-    I_al0 = 1.0 / al0
-    I_Lzz = 1.0 / ((p0 + p_ave) + lambda * I_al0)
-    eps = 0.5*(GxRho*dz)*I_Lzz ; eps2 = eps*eps
-
-!     rho = (pressure + p0) / (lambda + al0*(pressure + p0))
-
-    rho_anom = (p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks
-    rem = (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2))))
-    dpa(i,j) = Pa_to_RL2_T2 * ((g_Earth*rho_anom)*dz - 2.0*eps*rem)
-    if (present(intz_dpa)) &
-      intz_dpa(i,j) = Pa_to_RL2_T2 * (0.5*(g_Earth*rho_anom)*dz**2 - dz*((1.0+eps)*rem))
-  enddo ; enddo
-
-  if (present(intx_dpa)) then ; do j=js,je ; do I=Isq,Ieq
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight) &
-      hWght = max(0., -bathyT(i,j)-z_t(i+1,j), -bathyT(i+1,j)-z_t(i,j))
-    if (top_massWeight) &
-      hWght = max(hWght, z_b(i+1,j)-SSH(i,j), z_b(i,j)-SSH(i+1,j))
-    if (hWght > 0.) then
-      hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
-      hR = (z_t(i+1,j) - z_b(i+1,j)) + dz_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+    if (Z_0p_a%associated()) then
+      do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1))
+        z0pres(i,j) = Z_0p(i,j)
+      enddo
     else
-      hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
+      z0pres(:,:) = 0.0
     endif
 
-    intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
-    do m=2,4
-      wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-      wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+    a1s = a1 ; a2s = a2
+    b1s = b1 ; b2s = b2 ; b3s = b3 ; b4s = b4 ; b5s = b5
+    c1s = c1 ; c2s = c2 ; c3s = c3 ; c4s = c4 ; c5s = c5
 
-      al0 = (wtT_L*al0_2d(i,j)) + (wtT_R*al0_2d(i+1,j))
-      p0 = (wtT_L*p0_2d(i,j)) + (wtT_R*p0_2d(i+1,j))
-      lambda = (wtT_L*lambda_2d(i,j)) + (wtT_R*lambda_2d(i+1,j))
+    if (temp_scale /= 1.0) then
+      a1s = a1s * temp_scale
+      b1s = b1s * temp_scale    ; b2s = b2s * temp_scale**2
+      b3s = b3s * temp_scale**3 ; b5s = b5s * temp_scale
+      c1s = c1s * temp_scale    ; c2s = c2s * temp_scale**2
+      c3s = c3s * temp_scale**3 ; c5s = c5s * temp_scale
+    endif
 
-      dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i+1,j) - z_b(i+1,j)))
-      p_ave = -GxRho*((wt_L * (0.5*(z_t(i,j)+z_b(i,j)) - z0pres(i,j))) + &
-                      (wt_R * (0.5*(z_t(i+1,j)+z_b(i+1,j)) - z0pres(i+1,j))))
+    if (saln_scale /= 1.0) then
+      a2s = a2s * saln_scale
+      b4s = b4s * saln_scale ; b5s = b5s * saln_scale
+      c4s = c4s * saln_scale ; c5s = c5s * saln_scale
+    endif
+
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
+
+    do concurrent (j=bxHface%idxS(2):bxHface%idxE(2), i=bxHface%idxS(1):bxHface%idxE(1)) &
+        DO_LOCALITY(local(al0, p0, lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, rho_anom, rem))
+      al0_2d(i,j) = a0 + (a1s*T(i,j) + a2s*S(i,j))
+      p0_2d(i,j) = b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) )
+      lambda_2d(i,j) = c0 + ( c4s*S(i,j) + T(i,j) * (c1s + (T(i,j)*(c2s + c3s*T(i,j)) + c5s*S(i,j))) )
+
+      al0 = al0_2d(i,j) ; p0 = p0_2d(i,j) ; lambda = lambda_2d(i,j)
+
+      dz = z_t(i,j) - z_b(i,j)
+      p_ave = -GxRho*(0.5*(z_t(i,j)+z_b(i,j)) - z0pres(i,j))
 
       I_al0 = 1.0 / al0
       I_Lzz = 1.0 / ((p0 + p_ave) + lambda * I_al0)
       eps = 0.5*(GxRho*dz)*I_Lzz ; eps2 = eps*eps
 
-      intz(m) = Pa_to_RL2_T2 * ( (g_Earth*dz) * ((p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks) - 2.0*eps * &
-                  (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))) )
+  !     rho = (pressure + p0) / (lambda + al0*(pressure + p0))
+
+      rho_anom = (p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks
+      rem = (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2))))
+      dpa(i,j) = Pa_to_RL2_T2 * ((g_Earth*rho_anom)*dz - 2.0*eps*rem)
+      if (intz_dpa_a%associated()) &
+        intz_dpa(i,j) = Pa_to_RL2_T2 * (0.5*(g_Earth*rho_anom)*dz**2 - dz*((1.0+eps)*rem))
     enddo
-    ! Use Boole's rule to integrate the values.
-    intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
-  enddo ; enddo ; endif
 
-  if (present(inty_dpa)) then ; do J=Jsq,Jeq ; do i=is,ie
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight) &
-      hWght = max(0., -bathyT(i,j)-z_t(i,j+1), -bathyT(i,j+1)-z_t(i,j))
-    if (top_massWeight) &
-      hWght = max(hWght, z_b(i,j+1)-SSH(i,j), z_b(i,j)-SSH(i,j+1))
-    if (hWght > 0.) then
-      hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
-      hR = (z_t(i,j+1) - z_b(i,j+1)) + dz_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
-    else
-      hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
-    endif
+    if (intx_dpa_a%associated()) then ; do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz, m))
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight) &
+        hWght = max(0., -bathyT(i,j)-z_t(i+1,j), -bathyT(i+1,j)-z_t(i,j))
+      if (top_massWeight) &
+        hWght = max(hWght, z_b(i+1,j)-SSH(i,j), z_b(i,j)-SSH(i+1,j))
+      if (hWght > 0.) then
+        hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
+        hR = (z_t(i+1,j) - z_b(i+1,j)) + dz_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+      else
+        hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
+      endif
 
-    intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
-    do m=2,4
-      wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-      wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+      intz(1) = dpa(i,j) ; intz(5) = dpa(i+1,j)
+      do m=2,4
+        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
-      al0 = (wtT_L*al0_2d(i,j)) + (wtT_R*al0_2d(i,j+1))
-      p0 = (wtT_L*p0_2d(i,j)) + (wtT_R*p0_2d(i,j+1))
-      lambda = (wtT_L*lambda_2d(i,j)) + (wtT_R*lambda_2d(i,j+1))
+        al0 = (wtT_L*al0_2d(i,j)) + (wtT_R*al0_2d(i+1,j))
+        p0 = (wtT_L*p0_2d(i,j)) + (wtT_R*p0_2d(i+1,j))
+        lambda = (wtT_L*lambda_2d(i,j)) + (wtT_R*lambda_2d(i+1,j))
 
-      dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i,j+1) - z_b(i,j+1)))
-      p_ave = -GxRho*((wt_L*(0.5*(z_t(i,j)+z_b(i,j))-z0pres(i,j))) + &
-                      (wt_R*(0.5*(z_t(i,j+1)+z_b(i,j+1))-z0pres(i,j+1))))
+        dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i+1,j) - z_b(i+1,j)))
+        p_ave = -GxRho*((wt_L * (0.5*(z_t(i,j)+z_b(i,j)) - z0pres(i,j))) + &
+                        (wt_R * (0.5*(z_t(i+1,j)+z_b(i+1,j)) - z0pres(i+1,j))))
 
-      I_al0 = 1.0 / al0
-      I_Lzz = 1.0 / ((p0 + p_ave) + lambda * I_al0)
-      eps = 0.5*(GxRho*dz)*I_Lzz ; eps2 = eps*eps
+        I_al0 = 1.0 / al0
+        I_Lzz = 1.0 / ((p0 + p_ave) + lambda * I_al0)
+        eps = 0.5*(GxRho*dz)*I_Lzz ; eps2 = eps*eps
 
-      intz(m) = Pa_to_RL2_T2 * ( (g_Earth*dz) * ((p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks) - 2.0*eps * &
-                  (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))) )
-    enddo
-    ! Use Boole's rule to integrate the values.
-    inty_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
-  enddo ; enddo ; endif
+        intz(m) = Pa_to_RL2_T2 * ( (g_Earth*dz) * ((p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks) - 2.0*eps * &
+                    (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))) )
+      enddo
+      ! Use Boole's rule to integrate the values.
+      intx_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
+    enddo ; endif
+
+    if (inty_dpa_a%associated()) then ; do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dz, p_ave, I_al0, I_Lzz, eps, eps2, intz, m))
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight) &
+        hWght = max(0., -bathyT(i,j)-z_t(i,j+1), -bathyT(i,j+1)-z_t(i,j))
+      if (top_massWeight) &
+        hWght = max(hWght, z_b(i,j+1)-SSH(i,j), z_b(i,j)-SSH(i,j+1))
+      if (hWght > 0.) then
+        hL = (z_t(i,j) - z_b(i,j)) + dz_neglect
+        hR = (z_t(i,j+1) - z_b(i,j+1)) + dz_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+      else
+        hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
+      endif
+
+      intz(1) = dpa(i,j) ; intz(5) = dpa(i,j+1)
+      do m=2,4
+        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+
+        al0 = (wtT_L*al0_2d(i,j)) + (wtT_R*al0_2d(i,j+1))
+        p0 = (wtT_L*p0_2d(i,j)) + (wtT_R*p0_2d(i,j+1))
+        lambda = (wtT_L*lambda_2d(i,j)) + (wtT_R*lambda_2d(i,j+1))
+
+        dz = (wt_L*(z_t(i,j) - z_b(i,j))) + (wt_R*(z_t(i,j+1) - z_b(i,j+1)))
+        p_ave = -GxRho*((wt_L*(0.5*(z_t(i,j)+z_b(i,j))-z0pres(i,j))) + &
+                        (wt_R*(0.5*(z_t(i,j+1)+z_b(i,j+1))-z0pres(i,j+1))))
+
+        I_al0 = 1.0 / al0
+        I_Lzz = 1.0 / ((p0 + p_ave) + lambda * I_al0)
+        eps = 0.5*(GxRho*dz)*I_Lzz ; eps2 = eps*eps
+
+        intz(m) = Pa_to_RL2_T2 * ( (g_Earth*dz) * ((p0 + p_ave)*(I_Lzz*I_al0) - rho_ref_mks) - 2.0*eps * &
+                    (I_Rho * (lambda * I_al0**2)) * (eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))) )
+      enddo
+      ! Use Boole's rule to integrate the values.
+      inty_dpa(i,j) = C1_90*(7.0*(intz(1)+intz(5)) + 32.0*(intz(2)+intz(4)) + 12.0*intz(3))
+    enddo ; endif
+  enddo
+
+end subroutine int_density_dz_wright_full_fortran
+
+!> Runs int_density_dz_wright_full_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the INT_DENSITY_DZ_WRIGHT_FULL_MODE environment variable.
+subroutine int_density_dz_wright_full(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
+                                      intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                      rho_scale, pres_scale, temp_scale, saln_scale, Z_0p_a)
+  type(Box_t),         intent(in)  :: bxH0     !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0     !< The u-point box of the whole column,
+                                                !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0     !< The v-point box of the whole column,
+                                                !! [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface  !< h-points on both sides of the u and v faces,
+                                               !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(RealArray_t),    intent(in)  :: T_a      !< Potential temperature relative to the surface
+                                                !! [C ~> degC].
+  type(RealArray_t),    intent(in)  :: S_a      !< Salinity [S ~> PSU].
+  type(RealArray_t),    intent(in)  :: e_a      !< Height of interfaces [Z ~> m]
+  real,                 intent(in)  :: rho_ref  !< A mean density [R ~> kg m-3], that is subtracted
+                                                !! out to reduce the magnitude of each of the integrals.
+                                                !! (The pressure is calculated as p~=-z*rho_0*G_e.)
+  real,                 intent(in)  :: rho_0    !< Density [R ~> kg m-3], that is used
+                                                !! to calculate the pressure (as p~=-z*rho_0*G_e)
+                                                !! used in the equation of state.
+  real,                 intent(in)  :: G_e      !< The Earth's gravitational acceleration
+                                                !! [L2 Z-1 T-2 ~> m s-2].
+  type(RealArray_t),    intent(inout) :: dpa_a  !< The change in the pressure anomaly across the
+                                                !! layer [R L2 T-2 ~> Pa].
+  type(RealArray_t),    intent(inout) :: intz_dpa_a !< The integral through the thickness of the layer
+                                                !! of the pressure anomaly relative to the anomaly
+                                                !! at the top of the layer [R Z L2 T-2 ~> Pa m].
+  type(RealArray_t),    intent(inout) :: intx_dpa_a !< The integral in x of the difference between the
+                                                !! pressure anomaly at the top and bottom of the
+                                                !! layer divided by the x grid spacing [R L2 T-2 ~> Pa].
+  type(RealArray_t),    intent(inout) :: inty_dpa_a !< The integral in y of the difference between the
+                                                !! pressure anomaly at the top and bottom of the
+                                                !! layer divided by the y grid spacing [R L2 T-2 ~> Pa].
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m].
+  type(RealArray_t),    intent(in)  :: SSH_a     !< The sea surface height [Z ~> m]
+  real,                 intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m].
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+                                                 !! mass weighting to interpolate T/S in integrals
+  real,                 intent(in)  :: rho_scale !< A multiplicative factor by which to scale density
+                                                 !! from kg m-3 to the desired units [R m3 kg-1 ~> 1]
+  real,                 intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
+                                                 !! into Pa [Pa T2 R-1 L-2 ~> 1].
+  real,                 intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
+                            !! temperature into degC [degC C-1 ~> 1]
+  real,                 intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
+                            !! into PSU [PSU S-1 ~> 1].
+  type(RealArray_t),    intent(in)  :: Z_0p_a    !< The height at which the pressure is 0 [Z ~> m]
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxU0_c, bxV0_c, bxHface_c
+  type(RealArray_C)  :: T_c, S_c, e_c, dpa_c, intz_dpa_c, intx_dpa_c, inty_dpa_c, bathyT_c, SSH_c, Z_0p_c
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "int_density_dz_wright_full"
+  mode = getenv_mode("INT_DENSITY_DZ_WRIGHT_FULL_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_T", T_a)
+        call rec%add("_S", S_a)
+        call rec%add("_e", e_a)
+        call rec%add("_rho_ref", rho_ref)
+        call rec%add("_rho_0", rho_0)
+        call rec%add("_G_e", G_e)
+        call rec%add("_dpa_before", dpa_a)
+        call rec%add("_intz_dpa_before", intz_dpa_a)
+        call rec%add("_intx_dpa_before", intx_dpa_a)
+        call rec%add("_inty_dpa_before", inty_dpa_a)
+        call rec%add("_bathyT", bathyT_a)
+        call rec%add("_SSH", SSH_a)
+        call rec%add("_dz_neglect", dz_neglect)
+        call rec%add("_MassWghtInterp", MassWghtInterp)
+        call rec%add("_rho_scale", rho_scale)
+        call rec%add("_pres_scale", pres_scale)
+        call rec%add("_temp_scale", temp_scale)
+        call rec%add("_saln_scale", saln_scale)
+        call rec%add("_Z_0p", Z_0p_a)
+      endif
+
+      call int_density_dz_wright_full_fortran(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
+                                              intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
+                                              MassWghtInterp, rho_scale, pres_scale, temp_scale, saln_scale, Z_0p_a)
+
+      if (capture) then
+        call rec%add("_dpa_after", dpa_a)
+        call rec%add("_intz_dpa_after", intz_dpa_a)
+        call rec%add("_intx_dpa_after", intx_dpa_a)
+        call rec%add("_inty_dpa_after", inty_dpa_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHface_c = bxHface%to_c()
+      T_c = T_a%to_c()
+      S_c = S_a%to_c()
+      e_c = e_a%to_c()
+      dpa_c = dpa_a%to_c()
+      intz_dpa_c = intz_dpa_a%to_c()
+      intx_dpa_c = intx_dpa_a%to_c()
+      inty_dpa_c = inty_dpa_a%to_c()
+      bathyT_c = bathyT_a%to_c()
+      SSH_c = SSH_a%to_c()
+      Z_0p_c = Z_0p_a%to_c()
+      call turbotmp_int_density_dz_wright_full_bridge(bxH0_c, bxU0_c, bxV0_c, bxHface_c, T_c, S_c, e_c, rho_ref, &
+                                                      rho_0, G_e, dpa_c, intz_dpa_c, intx_dpa_c, inty_dpa_c, bathyT_c, &
+                                                      SSH_c, dz_neglect, int(MassWghtInterp, c_int), rho_scale, &
+                                                      pres_scale, temp_scale, saln_scale, Z_0p_c)
+#endif
+
+    case default
+      call int_density_dz_wright_full_fortran(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, dpa_a, &
+                                              intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
+                                              MassWghtInterp, rho_scale, pres_scale, temp_scale, saln_scale, Z_0p_a)
+
+  end select
 
 end subroutine int_density_dz_wright_full
 
@@ -666,63 +954,59 @@ end subroutine int_density_dz_wright_full
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the use of Boole's
 !! rule to do the horizontal integrals, and from a truncation in the series for log(1-eps/1+eps)
 !! that assumes that |eps| < 0.34.
-subroutine int_spec_vol_dp_wright_full(T, S, p_t, p_b, spv_ref, HI, dza, &
-                                  intp_dza, intx_dza, inty_dza, halo_size, bathyP, P_surf, dP_neglect, &
-                                  MassWghtInterp, SV_scale, pres_scale, temp_scale, saln_scale)
-  type(hor_index_type), intent(in)  :: HI        !< The ocean's horizontal index type.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: T         !< Potential temperature relative to the surface
+subroutine int_spec_vol_dp_wright_full_fortran(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, &
+                                       intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
+                                       SV_scale, pres_scale, temp_scale, saln_scale)
+  type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0      !< The u-point box of the whole column,
+                                                 !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0      !< The v-point box of the whole column,
+                                                 !! [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza    !< h-points where dza is computed,
+                                                !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in
+                                                !! i if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is
+                                                !! computed
+  type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
                                                  !! [C ~> degC].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: S         !< Salinity [S ~> PSU].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: p_t       !< Pressure at the top of the layer [R L2 T-2 ~> Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(in)  :: p_b       !< Pressure at the top of the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> PSU].
+  type(RealArray_t),    intent(in)  :: p_a       !< Interface pressures [R L2 T-2 ~> Pa].
   real,                 intent(in)  :: spv_ref   !< A mean specific volume that is subtracted out
                             !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1].
                             !! The calculation is mathematically identical with different values of
                             !! spv_ref, but this reduces the effects of roundoff.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-                        intent(inout) :: dza     !< The change in the geopotential anomaly across
+  type(RealArray_t),    intent(inout) :: dza_a   !< The change in the geopotential anomaly across
                                                  !! the layer [L2 T-2 ~> m2 s-2].
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intp_dza !< The integral in pressure through the layer of
+  type(RealArray_t),    intent(inout) :: intp_dza_a !< The integral in pressure through the layer of
                                                  !! the geopotential anomaly relative to the anomaly
                                                  !! at the bottom of the layer [R L4 T-4 ~> Pa m2 s-2]
-  real, dimension(HI%IsdB:HI%IedB,HI%jsd:HI%jed), &
-              optional, intent(inout) :: intx_dza !< The integral in x of the difference between the
+  type(RealArray_t),    intent(inout) :: intx_dza_a !< The integral in x of the difference between the
                                                  !! geopotential anomaly at the top and bottom of
                                                  !! the layer divided by the x grid spacing
                                                  !! [L2 T-2 ~> m2 s-2].
-  real, dimension(HI%isd:HI%ied,HI%JsdB:HI%JedB), &
-              optional, intent(inout) :: inty_dza !< The integral in y of the difference between the
+  type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
                                                  !! geopotential anomaly at the top and bottom of
                                                  !! the layer divided by the y grid spacing
                                                  !! [L2 T-2 ~> m2 s-2].
-  integer,    optional, intent(in)  :: halo_size !< The width of halo points on which to calculate
-                                                 !! dza.
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: bathyP    !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed), &
-              optional, intent(in)  :: P_surf    !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
-  real,       optional, intent(in)  :: dP_neglect !< A miniscule pressure change with
+  type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: P_surf_a  !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: dP_neglect !< A miniscule pressure change with
                                                  !! the same units as p_t [R L2 T-2 ~> Pa]
-  integer,    optional, intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
                                                  !! mass weighting to interpolate T/S in integrals
-  real,       optional, intent(in)  :: SV_scale  !< A multiplicative factor by which to scale specific
+  real,                 intent(in)  :: SV_scale  !< A multiplicative factor by which to scale specific
                             !! volume from m3 kg-1 to the desired units [kg m-3 R-1 ~> 1]
-  real,       optional, intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
                             !! into Pa [Pa T2 R-1 L-2 ~> 1].
-  real,       optional, intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
+  real,                 intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
                             !! temperature into degC [degC C-1 ~> 1]
-  real,       optional, intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
+  real,                 intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
                             !! into PSU [PSU S-1 ~> 1].
 
   ! Local variables
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: al0_2d ! A term in the Wright EOS [R-1 ~> m3 kg-1]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: p0_2d  ! A term in the Wright EOS [R L2 T-2 ~> Pa]
-  real, dimension(HI%isd:HI%ied,HI%jsd:HI%jed) :: lambda_2d ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
+  integer :: kstart, kend ! The first and last layers to work on, the k-range of bxH0
+  real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: al0_2d ! A term in the Wright EOS [R-1 ~> m3 kg-1]
+  real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: p0_2d  ! A term in the Wright EOS [R L2 T-2 ~> Pa]
+  real, dimension(p_a%lb(1):p_a%ub(1),p_a%lb(2):p_a%ub(2)) :: lambda_2d ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
   real :: al0        ! A term in the Wright EOS [R-1 ~> m3 kg-1]
   real :: p0         ! A term in the Wright EOS [R L2 T-2 ~> Pa]
   real :: lambda     ! A term in the Wright EOS [L2 T-2 ~> m2 s-2]
@@ -761,159 +1045,328 @@ subroutine int_spec_vol_dp_wright_full(T, S, p_t, p_b, spv_ref, HI, dza, &
   logical :: massWeight_bug ! If true, use an incorrect expression to determine where to apply mass weighting
   real, parameter :: C1_3 = 1.0/3.0, C1_7 = 1.0/7.0    ! Rational constants [nondim]
   real, parameter :: C1_9 = 1.0/9.0, C1_90 = 1.0/90.0  ! Rational constants [nondim]
-  integer :: Isq, Ieq, Jsq, Jeq, ish, ieh, jsh, jeh, i, j, m, halo
+  integer :: i, j, m
+  real, dimension(:,:), contiguous, pointer :: T ! Layer k of T_a [C ~> degC]
+  real, dimension(:,:), contiguous, pointer :: S ! Layer k of S_a [S ~> PSU]
+  real, dimension(:,:), contiguous, pointer :: dza ! Layer k of dza_a [L2 T-2 ~> m2 s-2]
+  real, dimension(:,:), contiguous, pointer :: intp_dza ! Layer k of intp_dza_a [R L4 T-4 ~> Pa m2 s-2]
+  real, dimension(:,:), contiguous, pointer :: intx_dza ! Layer k of intx_dza_a [L2 T-2 ~> m2 s-2]
+  real, dimension(:,:), contiguous, pointer :: inty_dza ! Layer k of inty_dza_a [L2 T-2 ~> m2 s-2]
+  real, dimension(:,:), contiguous, pointer :: bathyP ! bathyP_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: P_surf ! P_surf_a viewed as an array [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: p_t ! Pressure at the top of the layer [R L2 T-2 ~> Pa]
+  real, dimension(:,:), contiguous, pointer :: p_b ! Pressure at the top of the layer [R L2 T-2 ~> Pa]
+  integer :: k   ! Layer index to calculate integrals for
+  real, dimension(:,:,:), contiguous, pointer :: view3d ! A 3-d view of a container, used to point at its layer k
 
-  Isq = HI%IscB ; Ieq = HI%IecB ; Jsq = HI%JscB ; Jeq = HI%JecB
-  halo = 0 ; if (present(halo_size)) halo = MAX(halo_size,0)
-  ish = HI%isc-halo ; ieh = HI%iec+halo ; jsh = HI%jsc-halo ; jeh = HI%jec+halo
-  if (present(intx_dza)) then ; ish = MIN(Isq,ish) ; ieh = MAX(Ieq+1,ieh) ; endif
-  if (present(inty_dza)) then ; jsh = MIN(Jsq,jsh) ; jeh = MAX(Jeq+1,jeh) ; endif
-
-
-  al0_scale = 1.0 ; if (present(SV_scale)) al0_scale = SV_scale
-  p0_scale = 1.0
-  if (present(pres_scale)) then ; if (pres_scale /= 1.0) then
-    p0_scale = 1.0 / pres_scale
-  endif ; endif
-  lam_scale = al0_scale * p0_scale
-
-  a1s = a1 ; a2s = a2
-  b1s = b1 ; b2s = b2 ; b3s = b3 ; b4s = b4 ; b5s = b5
-  c1s = c1 ; c2s = c2 ; c3s = c3 ; c4s = c4 ; c5s = c5
-
-  if (present(temp_scale)) then ; if (temp_scale /= 1.0) then
-    a1s = a1s * temp_scale
-    b1s = b1s * temp_scale    ; b2s = b2s * temp_scale**2
-    b3s = b3s * temp_scale**3 ; b5s = b5s * temp_scale
-    c1s = c1s * temp_scale    ; c2s = c2s * temp_scale**2
-    c3s = c3s * temp_scale**3 ; c5s = c5s * temp_scale
-  endif ; endif
-
-  if (present(saln_scale)) then ; if (saln_scale /= 1.0) then
-    a2s = a2s * saln_scale
-    b4s = b4s * saln_scale ; b5s = b5s * saln_scale
-    c4s = c4s * saln_scale ; c5s = c5s * saln_scale
-  endif ; endif
-
-  do_massWeight = .false. ; massWeight_bug = .false. ; top_massWeight = .false.
-  if (present(MassWghtInterp)) then
-    do_massWeight = BTEST(MassWghtInterp, 0) ! True for odd values
-    top_massWeight = BTEST(MassWghtInterp, 1) ! True if the 2 bit is set
-    massWeight_bug = BTEST(MassWghtInterp, 3) ! True if the 8 bit is set
-  endif
-
-  !  alpha = (lambda + al0*(pressure + p0)) / (pressure + p0)
-  do j=jsh,jeh ; do i=ish,ieh
-    al0_2d(i,j) = al0_scale * ( a0 + (a1s*T(i,j) + a2s*S(i,j)) )
-    p0_2d(i,j) = p0_scale * ( b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) ) )
-    lambda_2d(i,j) = lam_scale * ( c0 + ( c4s*S(i,j) + T(i,j) * (c1s + (T(i,j)*(c2s + c3s*T(i,j)) + c5s*S(i,j))) ) )
-
-    al0 = al0_2d(i,j) ; p0 = p0_2d(i,j) ; lambda = lambda_2d(i,j)
-    dp = p_b(i,j) - p_t(i,j)
-    p_ave = 0.5*(p_t(i,j)+p_b(i,j))
-    I_pterm = 1.0 / (p0 + p_ave)
-
-    eps = 0.5 * dp * I_pterm ; eps2 = eps*eps
-    alpha_anom = (al0 - spv_ref) + lambda * I_pterm
-    rem = (lambda * eps2) * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))
-    dza(i,j) = alpha_anom*dp + 2.0*eps*rem
-    if (present(intp_dza)) &
-      intp_dza(i,j) = 0.5*alpha_anom*dp**2 - dp*((1.0-eps)*rem)
-  enddo ; enddo
-
-  if (present(intx_dza)) then ; do j=HI%jsc,HI%jec ; do I=Isq,Ieq
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight .and. massWeight_bug) then
-      hWght = max(0., bathyP(i,j)-p_t(i+1,j), bathyP(i+1,j)-p_t(i,j))
-    elseif (do_massWeight) then
-      hWght = max(0., p_t(i+1,j)-bathyP(i,j), p_t(i,j)-bathyP(i+1,j))
+  kstart = bxH0%idxS(3) ; kend = bxH0%idxE(3)
+  nullify(intp_dza, intx_dza, inty_dza, bathyP, P_surf)
+  if (bathyP_a%associated()) call bathyP_a%view(bathyP)
+  if (P_surf_a%associated()) call P_surf_a%view(P_surf)
+  do k=kstart,kend
+    call p_a%view(view3d)
+    p_t(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    p_b(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k+1)
+    call T_a%view(view3d) ; T(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call S_a%view(view3d) ; S(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    call dza_a%view(view3d) ; dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    if (intp_dza_a%associated()) then
+      call intp_dza_a%view(view3d) ; intp_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
-    if (top_massWeight) &
-      hWght = max(hWght, P_surf(i,j)-p_b(i+1,j), P_surf(i+1,j)-p_b(i,j))
-    if (hWght > 0.) then
-      hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
-      hR = (p_b(i+1,j) - p_t(i+1,j)) + dP_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
-    else
-      hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
+    if (intx_dza_a%associated()) then
+      call intx_dza_a%view(view3d) ; intx_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
+    endif
+    if (inty_dza_a%associated()) then
+      call inty_dza_a%view(view3d) ; inty_dza(LBOUND(view3d,1):,LBOUND(view3d,2):) => view3d(:,:,k)
     endif
 
-    intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
-    do m=2,4
-      wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-      wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
-      ! T, S, and p are interpolated in the horizontal.  The p interpolation
-      ! is linear, but for T and S it may be thickness weighted.
-      al0 = (wtT_L*al0_2d(i,j)) + (wtT_R*al0_2d(i+1,j))
-      p0 = (wtT_L*p0_2d(i,j)) + (wtT_R*p0_2d(i+1,j))
-      lambda = (wtT_L*lambda_2d(i,j)) + (wtT_R*lambda_2d(i+1,j))
 
-      dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i+1,j) - p_t(i+1,j)))
-      p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i+1,j)+p_b(i+1,j))))
+    al0_scale = SV_scale
+    p0_scale = 1.0
+    if (pres_scale /= 1.0) then
+      p0_scale = 1.0 / pres_scale
+    endif
+    lam_scale = al0_scale * p0_scale
+
+    a1s = a1 ; a2s = a2
+    b1s = b1 ; b2s = b2 ; b3s = b3 ; b4s = b4 ; b5s = b5
+    c1s = c1 ; c2s = c2 ; c3s = c3 ; c4s = c4 ; c5s = c5
+
+    if (temp_scale /= 1.0) then
+      a1s = a1s * temp_scale
+      b1s = b1s * temp_scale    ; b2s = b2s * temp_scale**2
+      b3s = b3s * temp_scale**3 ; b5s = b5s * temp_scale
+      c1s = c1s * temp_scale    ; c2s = c2s * temp_scale**2
+      c3s = c3s * temp_scale**3 ; c5s = c5s * temp_scale
+    endif
+
+    if (saln_scale /= 1.0) then
+      a2s = a2s * saln_scale
+      b4s = b4s * saln_scale ; b5s = b5s * saln_scale
+      c4s = c4s * saln_scale ; c5s = c5s * saln_scale
+    endif
+
+    do_massWeight = BTEST(MassWghtInterp, 0)   ! True for odd values
+    top_massWeight = BTEST(MassWghtInterp, 1)   ! True if the 2 bit is set
+    massWeight_bug = BTEST(MassWghtInterp, 3)   ! True if the 8 bit is set
+
+    !  alpha = (lambda + al0*(pressure + p0)) / (pressure + p0)
+    do concurrent (j=bxHdza%idxS(2):bxHdza%idxE(2), i=bxHdza%idxS(1):bxHdza%idxE(1)) &
+        DO_LOCALITY(local(al0, p0, lambda, dp, p_ave, I_pterm, eps, eps2, alpha_anom, rem))
+      al0_2d(i,j) = al0_scale * ( a0 + (a1s*T(i,j) + a2s*S(i,j)) )
+      p0_2d(i,j) = p0_scale * ( b0 + ( b4s*S(i,j) + T(i,j) * (b1s + (T(i,j)*(b2s + b3s*T(i,j)) + b5s*S(i,j))) ) )
+      lambda_2d(i,j) = lam_scale * ( c0 + ( c4s*S(i,j) + T(i,j) * (c1s + (T(i,j)*(c2s + c3s*T(i,j)) + c5s*S(i,j))) ) )
+
+      al0 = al0_2d(i,j) ; p0 = p0_2d(i,j) ; lambda = lambda_2d(i,j)
+      dp = p_b(i,j) - p_t(i,j)
+      p_ave = 0.5*(p_t(i,j)+p_b(i,j))
       I_pterm = 1.0 / (p0 + p_ave)
 
       eps = 0.5 * dp * I_pterm ; eps2 = eps*eps
-      intp(m) = ((al0 - spv_ref) + lambda * I_pterm)*dp + 2.0*eps* &
-               lambda * eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))
+      alpha_anom = (al0 - spv_ref) + lambda * I_pterm
+      rem = (lambda * eps2) * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))
+      dza(i,j) = alpha_anom*dp + 2.0*eps*rem
+      if (intp_dza_a%associated()) &
+        intp_dza(i,j) = 0.5*alpha_anom*dp**2 - dp*((1.0-eps)*rem)
     enddo
-    ! Use Boole's rule to integrate the values.
-    intx_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
-                           12.0*intp(3))
-  enddo ; enddo ; endif
 
-  if (present(inty_dza)) then ; do J=Jsq,Jeq ; do i=HI%isc,HI%iec
-    ! hWght is the distance measure by which the cell is violation of
-    ! hydrostatic consistency. For large hWght we bias the interpolation of
-    ! T & S along the top and bottom integrals, akin to thickness weighting.
-    hWght = 0.0
-    if (do_massWeight .and. massWeight_bug) then
-      hWght = max(0., bathyP(i,j)-p_t(i,j+1), bathyP(i,j+1)-p_t(i,j))
-    elseif (do_massWeight) then
-      hWght = max(0., p_t(i,j+1)-bathyP(i,j), p_t(i,j)-bathyP(i,j+1))
-    endif
-    if (top_massWeight) &
-      hWght = max(hWght, P_surf(i,j)-p_b(i,j+1), P_surf(i,j+1)-p_b(i,j))
-    if (hWght > 0.) then
-      hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
-      hR = (p_b(i,j+1) - p_t(i,j+1)) + dP_neglect
-      hWght = hWght * ( (hL-hR)/(hL+hR) )**2
-      iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
-      hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
-      hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
-    else
-      hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
-    endif
+    if (intx_dza_a%associated()) then ; do concurrent (j=bxU0%idxS(2):bxU0%idxE(2), I=bxU0%idxS(1):bxU0%idxE(1)) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dp, p_ave, I_pterm, eps, eps2, intp, m))
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight .and. massWeight_bug) then
+        hWght = max(0., bathyP(i,j)-p_t(i+1,j), bathyP(i+1,j)-p_t(i,j))
+      elseif (do_massWeight) then
+        hWght = max(0., p_t(i+1,j)-bathyP(i,j), p_t(i,j)-bathyP(i+1,j))
+      endif
+      if (top_massWeight) &
+        hWght = max(hWght, P_surf(i,j)-p_b(i+1,j), P_surf(i+1,j)-p_b(i,j))
+      if (hWght > 0.) then
+        hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
+        hR = (p_b(i+1,j) - p_t(i+1,j)) + dP_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+      else
+        hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
+      endif
 
-    intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
-    do m=2,4
-      wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
-      wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+      intp(1) = dza(i,j) ; intp(5) = dza(i+1,j)
+      do m=2,4
+        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
 
-      ! T, S, and p are interpolated in the horizontal.  The p interpolation
-      ! is linear, but for T and S it may be thickness weighted.
-      al0 = (wt_L*al0_2d(i,j)) + (wt_R*al0_2d(i,j+1))
-      p0 = (wt_L*p0_2d(i,j)) + (wt_R*p0_2d(i,j+1))
-      lambda = (wt_L*lambda_2d(i,j)) + (wt_R*lambda_2d(i,j+1))
+        ! T, S, and p are interpolated in the horizontal.  The p interpolation
+        ! is linear, but for T and S it may be thickness weighted.
+        al0 = (wtT_L*al0_2d(i,j)) + (wtT_R*al0_2d(i+1,j))
+        p0 = (wtT_L*p0_2d(i,j)) + (wtT_R*p0_2d(i+1,j))
+        lambda = (wtT_L*lambda_2d(i,j)) + (wtT_R*lambda_2d(i+1,j))
 
-      dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i,j+1) - p_t(i,j+1)))
-      p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i,j+1)+p_b(i,j+1))))
-      I_pterm = 1.0 / (p0 + p_ave)
+        dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i+1,j) - p_t(i+1,j)))
+        p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i+1,j)+p_b(i+1,j))))
+        I_pterm = 1.0 / (p0 + p_ave)
 
-      eps = 0.5 * dp * I_pterm ; eps2 = eps*eps
-      intp(m) = ((al0 - spv_ref) + lambda * I_pterm)*dp + 2.0*eps* &
-               lambda * eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))
-    enddo
-    ! Use Boole's rule to integrate the values.
-    inty_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
-                           12.0*intp(3))
-  enddo ; enddo ; endif
+        eps = 0.5 * dp * I_pterm ; eps2 = eps*eps
+        intp(m) = ((al0 - spv_ref) + lambda * I_pterm)*dp + 2.0*eps* &
+                 lambda * eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))
+      enddo
+      ! Use Boole's rule to integrate the values.
+      intx_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
+                             12.0*intp(3))
+    enddo ; endif
+
+    if (inty_dza_a%associated()) then ; do concurrent (J=bxV0%idxS(2):bxV0%idxE(2), i=bxV0%idxS(1):bxV0%idxE(1)) &
+        DO_LOCALITY(local(hWght, hL, hR, iDenom, hWt_LL, hWt_LR, hWt_RR, hWt_RL, wt_L, wt_R, wtT_L, wtT_R, al0, p0)) &
+        DO_LOCALITY(local(lambda, dp, p_ave, I_pterm, eps, eps2, intp, m))
+      ! hWght is the distance measure by which the cell is violation of
+      ! hydrostatic consistency. For large hWght we bias the interpolation of
+      ! T & S along the top and bottom integrals, akin to thickness weighting.
+      hWght = 0.0
+      if (do_massWeight .and. massWeight_bug) then
+        hWght = max(0., bathyP(i,j)-p_t(i,j+1), bathyP(i,j+1)-p_t(i,j))
+      elseif (do_massWeight) then
+        hWght = max(0., p_t(i,j+1)-bathyP(i,j), p_t(i,j)-bathyP(i,j+1))
+      endif
+      if (top_massWeight) &
+        hWght = max(hWght, P_surf(i,j)-p_b(i,j+1), P_surf(i,j+1)-p_b(i,j))
+      if (hWght > 0.) then
+        hL = (p_b(i,j) - p_t(i,j)) + dP_neglect
+        hR = (p_b(i,j+1) - p_t(i,j+1)) + dP_neglect
+        hWght = hWght * ( (hL-hR)/(hL+hR) )**2
+        iDenom = 1.0 / ( hWght*(hR + hL) + hL*hR )
+        hWt_LL = (hWght*hL + hR*hL) * iDenom ; hWt_LR = (hWght*hR) * iDenom
+        hWt_RR = (hWght*hR + hR*hL) * iDenom ; hWt_RL = (hWght*hL) * iDenom
+      else
+        hWt_LL = 1.0 ; hWt_LR = 0.0 ; hWt_RR = 1.0 ; hWt_RL = 0.0
+      endif
+
+      intp(1) = dza(i,j) ; intp(5) = dza(i,j+1)
+      do m=2,4
+        wt_L = 0.25*real(5-m) ; wt_R = 1.0-wt_L
+        wtT_L = (wt_L*hWt_LL) + (wt_R*hWt_RL) ; wtT_R = (wt_L*hWt_LR) + (wt_R*hWt_RR)
+
+        ! T, S, and p are interpolated in the horizontal.  The p interpolation
+        ! is linear, but for T and S it may be thickness weighted.
+        al0 = (wt_L*al0_2d(i,j)) + (wt_R*al0_2d(i,j+1))
+        p0 = (wt_L*p0_2d(i,j)) + (wt_R*p0_2d(i,j+1))
+        lambda = (wt_L*lambda_2d(i,j)) + (wt_R*lambda_2d(i,j+1))
+
+        dp = (wt_L*(p_b(i,j) - p_t(i,j))) + (wt_R*(p_b(i,j+1) - p_t(i,j+1)))
+        p_ave = 0.5*((wt_L*(p_t(i,j)+p_b(i,j))) + (wt_R*(p_t(i,j+1)+p_b(i,j+1))))
+        I_pterm = 1.0 / (p0 + p_ave)
+
+        eps = 0.5 * dp * I_pterm ; eps2 = eps*eps
+        intp(m) = ((al0 - spv_ref) + lambda * I_pterm)*dp + 2.0*eps* &
+                 lambda * eps2 * (C1_3 + eps2*(0.2 + eps2*(C1_7 + C1_9*eps2)))
+      enddo
+      ! Use Boole's rule to integrate the values.
+      inty_dza(i,j) = C1_90*(7.0*(intp(1)+intp(5)) + 32.0*(intp(2)+intp(4)) + &
+                             12.0*intp(3))
+    enddo ; endif
+  enddo
+end subroutine int_spec_vol_dp_wright_full_fortran
+
+!> Runs int_spec_vol_dp_wright_full_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the INT_SPEC_VOL_DP_WRIGHT_FULL_MODE environment variable.
+subroutine int_spec_vol_dp_wright_full(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, &
+                                       intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
+                                       SV_scale, pres_scale, temp_scale, saln_scale)
+  type(Box_t),         intent(in)  :: bxH0      !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0      !< The u-point box of the whole column,
+                                                 !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0      !< The v-point box of the whole column,
+                                                 !! [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza    !< h-points where dza is computed,
+                                                !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in
+                                                !! i if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is
+                                                !! computed
+  type(RealArray_t),    intent(in)  :: T_a       !< Potential temperature relative to the surface
+                                                 !! [C ~> degC].
+  type(RealArray_t),    intent(in)  :: S_a       !< Salinity [S ~> PSU].
+  type(RealArray_t),    intent(in)  :: p_a       !< Interface pressures [R L2 T-2 ~> Pa].
+  real,                 intent(in)  :: spv_ref   !< A mean specific volume that is subtracted out
+                            !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1].
+                            !! The calculation is mathematically identical with different values of
+                            !! spv_ref, but this reduces the effects of roundoff.
+  type(RealArray_t),    intent(inout) :: dza_a   !< The change in the geopotential anomaly across
+                                                 !! the layer [L2 T-2 ~> m2 s-2].
+  type(RealArray_t),    intent(inout) :: intp_dza_a !< The integral in pressure through the layer of
+                                                 !! the geopotential anomaly relative to the anomaly
+                                                 !! at the bottom of the layer [R L4 T-4 ~> Pa m2 s-2]
+  type(RealArray_t),    intent(inout) :: intx_dza_a !< The integral in x of the difference between the
+                                                 !! geopotential anomaly at the top and bottom of
+                                                 !! the layer divided by the x grid spacing
+                                                 !! [L2 T-2 ~> m2 s-2].
+  type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
+                                                 !! geopotential anomaly at the top and bottom of
+                                                 !! the layer divided by the y grid spacing
+                                                 !! [L2 T-2 ~> m2 s-2].
+  type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: P_surf_a  !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: dP_neglect !< A miniscule pressure change with
+                                                 !! the same units as p_t [R L2 T-2 ~> Pa]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+                                                 !! mass weighting to interpolate T/S in integrals
+  real,                 intent(in)  :: SV_scale  !< A multiplicative factor by which to scale specific
+                            !! volume from m3 kg-1 to the desired units [kg m-3 R-1 ~> 1]
+  real,                 intent(in)  :: pres_scale !< A multiplicative factor to convert pressure
+                            !! into Pa [Pa T2 R-1 L-2 ~> 1].
+  real,                 intent(in)  :: temp_scale  !< A multiplicative factor by which to scale
+                            !! temperature into degC [degC C-1 ~> 1]
+  real,                 intent(in)  :: saln_scale !< A multiplicative factor to convert pressure
+                            !! into PSU [PSU S-1 ~> 1].
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxU0_c, bxV0_c, bxHdza_c
+  type(RealArray_C)  :: T_c, S_c, p_c, dza_c, intp_dza_c, intx_dza_c, inty_dza_c, bathyP_c, P_surf_c
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "int_spec_vol_dp_wright_full"
+  mode = getenv_mode("INT_SPEC_VOL_DP_WRIGHT_FULL_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHdza", bxHdza)
+        call rec%add("_T", T_a)
+        call rec%add("_S", S_a)
+        call rec%add("_p", p_a)
+        call rec%add("_spv_ref", spv_ref)
+        call rec%add("_dza_before", dza_a)
+        call rec%add("_intp_dza_before", intp_dza_a)
+        call rec%add("_intx_dza_before", intx_dza_a)
+        call rec%add("_inty_dza_before", inty_dza_a)
+        call rec%add("_bathyP", bathyP_a)
+        call rec%add("_P_surf", P_surf_a)
+        call rec%add("_dP_neglect", dP_neglect)
+        call rec%add("_MassWghtInterp", MassWghtInterp)
+        call rec%add("_SV_scale", SV_scale)
+        call rec%add("_pres_scale", pres_scale)
+        call rec%add("_temp_scale", temp_scale)
+        call rec%add("_saln_scale", saln_scale)
+      endif
+
+      call int_spec_vol_dp_wright_full_fortran(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, &
+                                               intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
+                                               SV_scale, pres_scale, temp_scale, saln_scale)
+
+      if (capture) then
+        call rec%add("_dza_after", dza_a)
+        call rec%add("_intp_dza_after", intp_dza_a)
+        call rec%add("_intx_dza_after", intx_dza_a)
+        call rec%add("_inty_dza_after", inty_dza_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHdza_c = bxHdza%to_c()
+      T_c = T_a%to_c()
+      S_c = S_a%to_c()
+      p_c = p_a%to_c()
+      dza_c = dza_a%to_c()
+      intp_dza_c = intp_dza_a%to_c()
+      intx_dza_c = intx_dza_a%to_c()
+      inty_dza_c = inty_dza_a%to_c()
+      bathyP_c = bathyP_a%to_c()
+      P_surf_c = P_surf_a%to_c()
+      call turbotmp_int_spec_vol_dp_wright_full_bridge(bxH0_c, bxU0_c, bxV0_c, bxHdza_c, T_c, S_c, p_c, spv_ref, &
+                                                       dza_c, intp_dza_c, intx_dza_c, inty_dza_c, bathyP_c, P_surf_c, &
+                                                       dP_neglect, int(MassWghtInterp, c_int), SV_scale, pres_scale, &
+                                                       temp_scale, saln_scale)
+#endif
+
+    case default
+      call int_spec_vol_dp_wright_full_fortran(bxH0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, spv_ref, dza_a, intp_dza_a, &
+                                               intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_neglect, MassWghtInterp, &
+                                               SV_scale, pres_scale, temp_scale, saln_scale)
+
+  end select
+
 end subroutine int_spec_vol_dp_wright_full
 
 !> Calculate the in-situ density for 1D arraya inputs and outputs.

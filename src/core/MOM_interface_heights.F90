@@ -1,11 +1,15 @@
 ! This file is part of MOM6, the Modular Ocean Model version 6.
 ! See the LICENSE file for licensing information.
 ! SPDX-License-Identifier: Apache-2.0
+!!SKILLS: 0.4.0
 
 !> Functions for calculating interface heights, including free surface height.
 module MOM_interface_heights
 
 use MOM_density_integrals, only : int_specific_vol_dp, avg_specific_vol, int_density_dz
+use MOM_density_integrals, only : int_specific_vol_dp_TR
+use array_mod,         only : RealArray_t
+use box_mod,           only : Box_t
 use MOM_debugging,     only : hchksum
 use MOM_error_handler, only : MOM_error, FATAL
 use MOM_EOS,           only : calculate_density, average_specific_vol, EOS_type, EOS_domain
@@ -58,7 +62,7 @@ subroutine find_dz_for_eta(h, tv, G, GV, US, dz_lay, halo_size)
 
   ! Local variables
   real :: p(SZI_(G),SZJ_(G),SZK_(GV)+1)   ! Hydrostatic pressure at each interface [R L2 T-2 ~> Pa]
-  real :: dz_geo(SZI_(G),SZJ_(G)) ! The change in geopotential height across a layer [L2 T-2 ~> m2 s-2]
+  real :: dz_geo(SZI_(G),SZJ_(G),SZK_(GV)) ! The change in geopotential height across a layer [L2 T-2 ~> m2 s-2]
   real :: SpV_lay_conv(SZK_(GV))  ! The prescribed layer specific volume times a conversion factor from
                                   ! the units of thickness to layer mass [Z H-1 ~> nondim or m3 kg-1]
   real :: I_gEarth                ! The inverse of the gravitational acceleration times the
@@ -90,14 +94,10 @@ subroutine find_dz_for_eta(h, tv, G, GV, US, dz_lay, halo_size)
         p(i,j,K+1) = p(i,j,K) + GV%g_Earth*GV%H_to_RZ*h(i,j,k)
       enddo ; enddo
     enddo
-    !$OMP parallel do default(shared) private(dz_geo)
-    do k=1,nz
-      call int_specific_vol_dp(tv%T(:,:,k), tv%S(:,:,k), p(:,:,K), p(:,:,K+1), &
-                               0.0, G%HI, tv%eqn_of_state, US, dz_geo, halo_size=halo)
-      do j=jsv,jev ; do i=isv,iev
-        dz_lay(i,j,K) = I_gEarth * dz_geo(i,j)
-      enddo ; enddo
-    enddo
+    call int_specific_vol_dp(tv%T, tv%S, p, 0.0, G%HI, tv%eqn_of_state, US, dz_geo, halo_size=halo)
+    do k=1,nz ; do j=jsv,jev ; do i=isv,iev
+      dz_lay(i,j,K) = I_gEarth * dz_geo(i,j,k)
+    enddo ; enddo ; enddo
   else ! non-Boussinesq but with no equation of state
     do k=1,nz ; do j=jsv,jev ; do i=isv,iev
       dz_lay(i,j,K) = GV%H_to_RZ*h(i,j,k) / GV%Rlay(k)
@@ -435,9 +435,9 @@ subroutine find_col_mass(h, tv, G, GV, US, mass, p_bot, p_surf)
 
   ! Local variables
   real :: I_gEarth ! The inverse of GV%g_Earth [T2 Z L-2 ~> s2 m-1]
-  real, dimension(SZI_(G),SZJ_(G)) :: &
-    z_top, & ! Height of the top of a layer [Z ~> m].
-    z_bot, & ! Height of the bottom of a layer [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)+1) :: &
+    e        ! Height of the interfaces [Z ~> m].
+  real, dimension(SZI_(G),SZJ_(G),SZK_(GV)) :: &
     dp       ! Change in hydrostatic pressure across a layer [R L2 T-2 ~> Pa].
   integer :: i, j, k, is, ie, js, je, isq, ieq, jsq, jeq, nz
 
@@ -449,19 +449,15 @@ subroutine find_col_mass(h, tv, G, GV, US, mass, p_bot, p_surf)
   if (GV%Boussinesq) then
     if (associated(tv%eqn_of_state)) then
       I_gEarth = 1.0 / GV%g_Earth
-      do j=jsq,jeq+1 ; do i=isq,ieq+1 ; z_bot(i,j) = 0.0 ; enddo ; enddo
-      do k=1,nz
-        ! NOTE: int_density_z expects z_top and z_bot values from [ij]sq to [ij]eq+1
-        do j=jsq,jeq+1 ; do i=isq,ieq+1
-          z_top(i,j) = z_bot(i,j)
-          z_bot(i,j) = z_top(i,j) - GV%H_to_Z * h(i,j,k)
-        enddo ; enddo
-        call int_density_dz(tv%T(:,:,k), tv%S(:,:,k), z_top, z_bot, 0.0, GV%Rho0, GV%g_Earth, &
-                            G%HI, tv%eqn_of_state, US, dp)
-        do j=js,je ; do i=is,ie
-          mass(i,j) = mass(i,j) + dp(i,j) * I_gEarth
-        enddo ; enddo
-      enddo
+      do j=jsq,jeq+1 ; do i=isq,ieq+1 ; e(i,j,1) = 0.0 ; enddo ; enddo
+      ! NOTE: int_density_dz expects e values from [ij]sq to [ij]eq+1
+      do k=1,nz ; do j=jsq,jeq+1 ; do i=isq,ieq+1
+        e(i,j,K+1) = e(i,j,K) - GV%H_to_Z * h(i,j,k)
+      enddo ; enddo ; enddo
+      call int_density_dz(tv%T, tv%S, e, 0.0, GV%Rho0, GV%g_Earth, G%HI, tv%eqn_of_state, US, dp)
+      do k=1,nz ; do j=js,je ; do i=is,ie
+        mass(i,j) = mass(i,j) + dp(i,j,k) * I_gEarth
+      enddo ; enddo ; enddo
     else
       do k=1,nz ; do j=js,je ; do i=is,ie
         mass(i,j) = mass(i,j) + (GV%H_to_Z * GV%Rlay(k)) * h(i,j,k)
@@ -730,10 +726,17 @@ subroutine dz_to_thickness_EOS(dz, Temp, Saln, EoS, h, G, GV, US, halo_size, p_s
                                                !! calculate thicknesses
   real, dimension(SZI_(G),SZJ_(G)), optional, intent(in)  :: p_surf !< Surface pressures [R L2 T-2 ~> Pa]
   ! Local variables
-  real, dimension(SZI_(G),SZJ_(G)) :: &
+  real, dimension(:,:,:), pointer :: &
+    p_tb                          ! The pressures at the top and bottom of layer k, viewed as
+                                  ! p_top and p_bot [R L2 T-2 ~> Pa]
+  real, dimension(:,:,:), pointer :: &
+    dz_geo_k                      ! The change in geopotential height across layer k, viewed as
+                                  ! dz_geo [L2 T-2 ~> m2 s-2]
+  real, dimension(:,:), pointer :: &
     p_top, p_bot                  ! Pressure at the interfaces above and below a layer [R L2 T-2 ~> Pa]
   real :: dp(SZI_(G),SZJ_(G))     ! Pressure change across a layer [R L2 T-2 ~> Pa]
-  real :: dz_geo(SZI_(G),SZJ_(G)) ! The change in geopotential height across a layer [L2 T-2 ~> m2 s-2]
+  real, dimension(:,:), pointer :: &
+    dz_geo                        ! The change in geopotential height across a layer [L2 T-2 ~> m2 s-2]
   real :: rho(SZI_(G))            ! The in situ density [R ~> kg m-3]
   real :: dp_adj                  ! The amount by which to change the bottom pressure in an
                                   ! iteration [R L2 T-2 ~> Pa]
@@ -744,6 +747,16 @@ subroutine dz_to_thickness_EOS(dz, Temp, Saln, EoS, h, G, GV, US, halo_size, p_s
   integer, dimension(2) :: EOSdom ! The i-computational domain for the equation of state
   integer :: i, j, k, is, ie, js, je, halo, nz
   integer :: itt, max_itt
+  real, dimension(:,:,:), pointer :: &
+    T_k, S_k                      ! Views of the containers holding the temperatures [C ~> degC] and
+                                  ! salinities [S ~> ppt] of layer k
+  type(RealArray_t) :: T_a, S_a, p_a, dza_a ! The containers that T_k, S_k, p_tb and dz_geo_k view
+  type(RealArray_t) :: intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a ! Unallocated containers
+                                  ! for the optional arguments int_specific_vol_dp leaves absent here
+  type(Box_t) :: bxH0  ! The h-point box of one layer, [isc:iec, jsc:jec, 1:1], also where dz_geo is computed
+  type(Box_t) :: bxQ0  ! The B-grid-index box of one layer, [IscB:IecB, JscB:JecB, 1:1]
+  type(Box_t) :: bxU0  ! The u-point box of one layer, [IscB:IecB, jsc:jec, 1:1]
+  type(Box_t) :: bxV0  ! The v-point box of one layer, [isc:iec, JscB:JecB, 1:1]
 
   halo = 0 ; if (present(halo_size)) halo = max(0,halo_size)
   is = G%isc-halo ; ie = G%iec+halo ; js = G%jsc-halo ; je = G%jec+halo ; nz = GV%ke
@@ -755,6 +768,19 @@ subroutine dz_to_thickness_EOS(dz, Temp, Saln, EoS, h, G, GV, US, halo_size, p_s
     enddo ; enddo ; enddo
   else
     I_gEarth = GV%RZ_to_H / GV%g_Earth
+
+    call bxH0%safe_alloc(ndims=3) ; call bxQ0%safe_alloc(ndims=3)
+    call bxU0%safe_alloc(ndims=3) ; call bxV0%safe_alloc(ndims=3)
+    call bxH0%set(idxS=[G%isc,G%jsc,1], idxE=[G%iec,G%jec,1])
+    call bxQ0%set(idxS=[G%IscB,G%JscB,1], idxE=[G%IecB,G%JecB,1])
+    call bxU0%set(idxS=[G%IscB,G%jsc,1], idxE=[G%IecB,G%jec,1])
+    call bxV0%set(idxS=[G%isc,G%JscB,1], idxE=[G%iec,G%JecB,1])
+    call T_a%allocView(T_k, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,1])
+    call S_a%allocView(S_k, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,1])
+    call p_a%allocView(p_tb, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,2])
+    call dza_a%allocView(dz_geo_k, lb=[G%isd,G%jsd,1], ub=[G%ied,G%jed,1])
+    p_top(G%isd:,G%jsd:) => p_tb(:,:,1) ; p_bot(G%isd:,G%jsd:) => p_tb(:,:,2)
+    dz_geo(G%isd:,G%jsd:) => dz_geo_k(:,:,1)
 
     if (present(p_surf)) then
       do j=js,je ; do i=is,ie
@@ -771,6 +797,7 @@ subroutine dz_to_thickness_EOS(dz, Temp, Saln, EoS, h, G, GV, US, halo_size, p_s
     ! MOM_state_initialization module.  It does converge, but it is very inefficient and
     ! should be revised, although doing so would change answers in non-Boussinesq mode.
     do k=1,nz
+      T_k(:,:,1) = Temp(:,:,k) ; S_k(:,:,1) = Saln(:,:,k)
       do j=js,je
         do i=is,ie ; p_top(i,j) = p_bot(i,j) ; enddo
         call calculate_density(Temp(:,j,k), Saln(:,j,k), p_top(:,j), rho, &
@@ -792,7 +819,9 @@ subroutine dz_to_thickness_EOS(dz, Temp, Saln, EoS, h, G, GV, US, halo_size, p_s
       do_more(:,:) = .true.
       do itt=1,max_itt
         do_any = .false.
-        call int_specific_vol_dp(Temp(:,:,k), Saln(:,:,k), p_top, p_bot, 0.0, G%HI, EoS, US, dz_geo)
+        call int_specific_vol_dp_TR(bxH0, bxQ0, bxU0, bxV0, bxH0, T_a, S_a, p_a, 0.0, EoS, dza_a, &
+                                    intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, 0.0, 0, &
+                                    .false., 0.0)
         if (itt < max_itt) then ; do j=js,je
           call calculate_density(Temp(:,j,k), Saln(:,j,k), p_bot(:,j), rho, EoS, EOSdom)
           ! Use Newton's method to correct the bottom value.
@@ -828,6 +857,8 @@ subroutine dz_to_thickness_EOS(dz, Temp, Saln, EoS, h, G, GV, US, halo_size, p_s
         enddo ; enddo
       endif
     enddo
+    call T_a%free() ; call S_a%free() ; call p_a%free() ; call dza_a%free()
+    call bxH0%free() ; call bxQ0%free() ; call bxU0%free() ; call bxV0%free()
   endif
 
 end subroutine dz_to_thickness_EOS

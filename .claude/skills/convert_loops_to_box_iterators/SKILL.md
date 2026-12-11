@@ -19,7 +19,8 @@ each grown by at most a cell or two. This skill makes that explicit: every loop 
 core box or a derived box built once from one.
 
 Campaign decisions recorded in the calling plan (`convert_calltree`) — which core boxes exist,
-staging by core (`--core`) — are applied, not re-asked. Assumes `array_container_lessons` (§5
+staging by core (`--core`), box names, the device-directive policy — are applied, not re-asked.
+Where this skill's defaults conflict with a recorded decision, the decision wins; say so. Assumes `array_container_lessons` (§5
 `Box_t` API and memory modes, §9 #3, §9 #18) is loaded this session.
 
 ## Help message
@@ -42,8 +43,17 @@ or boxes grown from them. Loop bodies are untouched.
 
 **Out of scope (header left alone):** serial `do` loops (convert them first with
 `convert_serial_loops_to_do_concurrent`); ranges clipped by non-box data (OBC
-segment bounds, a `min`/`max`, a runtime stencil not folded into a core or derived box). Loop
-bodies, index variable names/case/order, `DO_LOCALITY(...)` and `!$omp` directives never change.
+segment bounds, a runtime stencil not folded into a core or derived box). Loop bodies, index
+variable names/case/order and `DO_LOCALITY(...)` never change; `!$omp`/`!$acc` directives change
+only as the plan's recorded device-directive policy says (e.g. "OpenMP dropped": a directive on a
+converted loop is deleted with it), and are otherwise left as found.
+
+**A range clipped by `min`/`max` or another run-time scalar** is not left behind: the bridge audit
+accepts no scalar-range `do concurrent` (only OBC-clipped loops and whole-array fills). Either
+fold it into a box (a pass-loop offset uses the §5 tile pattern, technique 4; a bound chosen at run
+time becomes a root box set from those scalars, as Step 0 item 3 does for `is_Kh`), or, when
+neither reproduces the range, record it in the plan as an open question for the user before
+moving on. Never leave it unreported.
 
 ## The core technique
 
@@ -66,26 +76,36 @@ bodies, index variable names/case/order, `DO_LOCALITY(...)` and `!$omp` directiv
    in `bxH, bxQ, bxU, bxV, bxQs` relative order, with a `!<` comment giving the range; update
    every call site.
 
-4. **Build each derived box once per subroutine**, never per loop: a local after
-   `! Local variables` with a comment giving its range, built right after the extraction lines
-   with one `grow`/`growLo`/`growHi`/`growBy` call (no temporaries), freed before
-   `end subroutine` and before every early `return` (lessons §9 #3).
+4. **Build each derived box once per call tree** (user rule). A range used by **two or more
+   subroutines** is a root box: built once in the tree root/wrapper with one
+   `grow`/`growLo`/`growHi`/`growBy` call on a base box, freed there, and passed down as a box
+   dummy after the core boxes (technique 3). A range used in **one subroutine** is a local: declared
+   after `! Local variables`, built right after the extraction lines with one grow call on a
+   box the routine receives (no temporaries), freed before `end subroutine` and before every
+   early `return` (lessons §9 #3). Several locals in one routine need no check-in when each is
+   built once and used only there.
    ```fortran
-   bxQ_pij = bxQ%growBy(lo=[0,0,0], hi=[1,1,0])
+   bxHface = bxQ0%growBy(lo=[0,0,0], hi=[1,1,0])
    ```
-   Name it `<core>_<p|m|g><dims>` (`p` end, `m` start, `g` both), one group per differing
-   dimension (`bxU_pi_mj`), a digit only for `n>1` (`bxQ_p2i`).
+   **Names say what the box is for**, from the moment it is created: `bx` + the stagger of the
+   points the loop computes (`H`, `U`, `V`, `Q`) + a short purpose word (`bxHface`, `bxHintI`,
+   `bxUdel2`), the same rule as `consolidate_iteration_boxes` Rule 5. Never name a box by how it
+   was grown (`bxQ0_pij`, `bxH0_sk`), not even as an interim step. The declaration comment gives
+   the purpose and the range (`! h-points on both sides of the u and v faces,
+   [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]`). Propose new names to the user with the Step 1 table.
 
    **Offsets that are not constants.** An offset fixed for the whole routine (an argument such as
    a halo width) folds into a derived box built once, as above; better still, the caller builds
    that box and passes it in place of the integer. An offset set by an enclosing serial pass loop
-   (`do s=1,0,-1`) folds into a derived box built at the top of each pass and freed at its end.
+   (`do s=1,0,-1`, a `do kstart=1,nz,nkblock` block loop) never rebuilds a box per pass: use the
+   lessons §5 tile pattern — `safe_alloc` the box once before the pass loop, `%set` it at the top
+   of each pass from the bounds of the box it restricts, free it once after the loop.
 
 5. **Rewrite the header only**, keeping index variables, their case and order, and whether `k`
    is present (a 2-D loop uses dims 1–2 of a 3-D box):
    ```fortran
-   do concurrent (k=bxQ_pij%idxS(3):bxQ_pij%idxE(3), j=bxQ_pij%idxS(2):bxQ_pij%idxE(2), &
-                  I=bxQ_pij%idxS(1):bxQ_pij%idxE(1)) DO_LOCALITY(local(hArea_q))
+   do concurrent (k=bxHface%idxS(3):bxHface%idxE(3), j=bxHface%idxS(2):bxHface%idxE(2), &
+                  i=bxHface%idxS(1):bxHface%idxE(1)) DO_LOCALITY(local(hArea_q))
    ```
    Past the line limit (lessons §7), move the `DO_LOCALITY` tail to a third line after `) &`. A loop that runs
    before the tile loop needs its core box allocated and set there (move the `safe_alloc` up,
@@ -150,10 +170,15 @@ Exactly one `!!SKILLS: 0.4.0` line per touched Fortran file, after the license h
 
 ## Hard rules
 
-- Loop bodies, index variables, their order and directives never change.
+- Loop bodies, index variables and their order never change; directives change only under the
+  plan's recorded device-directive policy.
 - No derived box whose *start* crosses staggerings; every range proven in both memory modes.
-- Derived boxes built once per subroutine and freed on every exit path.
-- No serial loop or non-box-clipped range converted.
+- Every box built once per call tree: a range shared by two or more subroutines is a root box
+  passed down; a local is built once and freed on every exit path; never rebuilt per pass
+  (§5 tile pattern instead).
+- Boxes are named by purpose (`bxHface`), never by offsets (`bxQ0_pij`).
+- No serial loop converted; a range clipped by non-box data is folded into a box or recorded as
+  a plan question, never silently left.
 - No unused bound or box dummy left, none dropped that is still read.
 - Box dummies lead, in `bxH, bxQ, bxU, bxV, bxQs` order.
 - No comments about the conversion; never claim an unrun build passed.
