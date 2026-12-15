@@ -9,6 +9,7 @@ target_sources(mom6_ocean PRIVATE
     MOM_EOS_Wright_full.F90
     MOM_EOS_Wright_red.F90
     MOM_EOS_base_type.F90
+    MOM_EOS_containers.F90
     MOM_EOS_linear.F90
     MOM_TFreeze.F90
     MOM_temperature_convert.F90
