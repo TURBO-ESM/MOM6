@@ -42,8 +42,8 @@ public EOS_quadrature
 ! public EOS_use_linear
 public EOS_fit_range
 public EOS_unit_tests
-public analytic_int_density_dz
-public analytic_int_specific_vol_dp
+public analytic_int_density_dz_fortran
+public analytic_int_specific_vol_dp_fortran
 public average_specific_vol
 public calculate_compress
 public calculate_density_elem
@@ -1662,7 +1662,7 @@ end function EOS_domain
 !! non-Boussinesq model.  There are essentially no free assumptions, apart from the
 !! use of Boole's rule to do the horizontal integrals, and from a truncation in the
 !! series for log(1-eps/1+eps) that assumes that |eps| < 0.34.
-subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
+subroutine analytic_int_specific_vol_dp_fortran(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
                                         intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, &
                                         MassWghtInterp)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
@@ -1727,12 +1727,12 @@ subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a
                                       saln_scale=EOS%S_to_ppt)
   end select
 
-end subroutine analytic_int_specific_vol_dp
+end subroutine analytic_int_specific_vol_dp_fortran
 
 !> This subroutine calculates analytical and nearly-analytical integrals of
 !! pressure anomalies across layers, which are required for calculating the
 !! finite-volume form pressure accelerations in a Boussinesq model.
-subroutine analytic_int_density_dz(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+subroutine analytic_int_density_dz_fortran(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
                                    intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
                                    Z_0p_a)
   type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
@@ -1836,7 +1836,7 @@ subroutine analytic_int_density_dz(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho
       endif
   end select
 
-end subroutine analytic_int_density_dz
+end subroutine analytic_int_density_dz_fortran
 
 !> Returns true if the equation of state is compressible (i.e. has pressure dependence)
 logical function query_compressible(EOS)

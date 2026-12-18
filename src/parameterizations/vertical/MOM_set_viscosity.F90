@@ -21,7 +21,7 @@ use MOM_domains,       only : pass_var, CORNER
 use MOM_EOS,           only : calculate_density, calculate_density_derivs, calculate_specific_vol_derivs
 use MOM_EOS,           only : EOS_type
 use MOM_EOS_containers, only : EOS_C, EOS_to_c, record_EOS
-use MOM_error_handler, only : MOM_error, FATAL, WARNING
+use MOM_error_handler, only : MOM_error, FATAL, WARNING, is_root_pe
 use MOM_file_parser,   only : get_param, log_param, log_version, param_file_type
 use MOM_file_parser,   only : openParameterBlock, closeParameterBlock
 use MOM_forcing_type,  only : forcing, mech_forcing, find_ustar
@@ -40,10 +40,12 @@ use MOM_safe_alloc,    only : safe_alloc_ptr, safe_alloc_alloc
 use MOM_unit_scaling,  only : unit_scale_type
 use MOM_variables,     only : thermo_var_ptrs, vertvisc_type, porous_barrier_type
 use MOM_verticalGrid,  only : verticalGrid_type, get_thickness_units
-use iso_c_binding,     only : c_bool, c_double, c_int
-use box_mod,           only : Box_t
+use iso_c_binding,     only : c_bool, c_double, c_int, c_null_char, c_ptr, c_loc, c_null_ptr
+use box_mod,           only : Box_t, Box_C
 use array_mod,         only : RealArray_t, RealArray_C
-use turbotmp_helperF,  only : io_recorder
+use turbotmp_helperF,  only : io_recorder, getenv_mode, already_recorded, mark_recorded, TIMH_runAMREX, TIMH_capture
+use turbotmp_helperF,  only : TIMH_runFORTRAN
+use posix,             only : mkdir_posix
 
 implicit none ; private
 
@@ -348,6 +350,159 @@ type, bind(C) :: set_visc_tv_C
                                     !! form_of_EOS = 0 when there is no equation of state.
 end type set_visc_tv_C
 
+  !----------------------------------------
+  ! C interface (bridge to C++)
+  !----------------------------------------
+  interface
+    !> Bridge for the set_viscous_ML_TR subroutine
+    subroutine turbotmp_set_viscous_ml_tr_bridge(bxH0, bxQ0, u, v, h, tv, forces, U_star_2d, visc, dt, Gcore, H_to_RZ, &
+                                                 H_subroundoff, Angstrom_H, g_Earth, H_to_Z, Rho0, nk_rho_varies, &
+                                                 nkml, CS, consts) bind(C)
+      use iso_c_binding, only : c_double, c_int
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_grid_containers, only : grid_core_C
+      import :: ML_opts_CS_C
+      import :: set_visc_consts_CS_C
+      import :: set_visc_forces_C
+      import :: set_visc_tv_C
+      import :: set_visc_visc_C
+      implicit none
+      type(Box_C), intent(in)                :: bxH0          !< The h-point box of the
+                                                              !! whole column,
+                                                              !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxQ0          !< The B-grid-index box of the
+                                                              !! whole column,
+                                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(RealArray_C), intent(in)          :: u             !< The zonal velocity [L T-1 ~> m s-1].
+      type(RealArray_C), intent(in)          :: v             !< The meridional velocity [L T-1 ~> m s-1].
+      type(RealArray_C), intent(in)          :: h             !< Layer thicknesses [H ~> m or kg m-2].
+      type(set_visc_tv_C), intent(in)        :: tv            !< A structure containing pointers to any available
+                                                              !! thermodynamic fields. Absent fields have
+                                                              !! NULL pointers.
+      type(set_visc_forces_C), intent(in)    :: forces        !< A structure with the driving mechanical forces
+      type(RealArray_C), intent(in)          :: U_star_2d     !< The wind friction velocity in thickness-based units,
+                                                             !! calculated using the Boussinesq reference density or the
+                                                              !! time-evolving surface density in non-Boussinesq mode
+                                                              !! [H T-1 ~> m s-1 or kg m-2 s-1]
+      type(set_visc_visc_C), intent(inout)   :: visc          !< A structure containing vertical viscosities and
+                                                              !! related fields.
+      real(c_double), intent(in), value      :: dt            !< Time increment [T ~> s].
+      type(grid_core_C), intent(in)          :: Gcore         !< Persistent copies of the
+                                                              !! core ocean grid fields
+      real(c_double), intent(in), value      :: H_to_RZ       !< A constant that translates thickness units to the
+                                                              !! units of
+                                                              !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+      real(c_double), intent(in), value      :: H_subroundoff !< A thickness that is so small that it can be added to a
+                                                              !! thickness of
+                                          !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                                       !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+      real(c_double), intent(in), value      :: Angstrom_H    !< A one-Angstrom thickness in the model thickness units
+                                                              !! [H ~> m or kg m-2].
+      real(c_double), intent(in), value      :: g_Earth       !< The gravitational acceleration [L2 Z-1 T-2 ~> m s-2].
+      real(c_double), intent(in), value      :: H_to_Z        !< A constant that translates thickness units to the
+                                                              !! units of
+                                                              !! depth [Z H-1 ~> 1 or m3 kg-1].
+      real(c_double), intent(in), value      :: Rho0          !< The density used in the Boussinesq approximation or
+                                                              !! nominal
+                                                        !! density used to convert depths into mass units [R ~> kg m-3].
+      integer(c_int), intent(in), value      :: nk_rho_varies !< The number of layers at the top where the
+                                                              !! density does not track any target density.
+      integer(c_int), intent(in), value      :: nkml          !< The number of layers at the top that should be treated
+                                                              !! as parts of a homogeneous region.
+      type(ML_opts_CS_C), intent(in)         :: CS            !< The control structure returned by a previous
+                                                              !! call to set_visc_init.
+      type(set_visc_consts_CS_C), intent(in) :: consts        !< Persistent container copies of the init-time
+                                                              !! constant arrays
+    end subroutine turbotmp_set_viscous_ml_tr_bridge
+
+    !> Bridge for the set_viscous_BBL_TR subroutine
+    subroutine turbotmp_set_viscous_bbl_tr_bridge(bxH0, bxQ0, u, v, h, dz, tv, visc, Gcore, Rad_Earth_L, Angstrom_H, &
+                                                  Angstrom_Z, H_subroundoff, dZ_subroundoff, H_to_RZ, RZ_to_H, m_to_H, &
+                                                  g_Earth, g_Earth_Z_T2, nk_rho_varies, nkml, L_to_m, L_to_Z, Z_to_m, &
+                                                  CS, consts, bbl_u, bbl_v, debug, OBC, por_face_areaU, &
+                                                  por_face_areaV, por_layer_widthU, por_layer_widthV) bind(C)
+      use iso_c_binding, only : c_bool, c_double, c_int, c_ptr
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_grid_containers, only : grid_core_C
+      import :: BBL_opts_CS_C
+      import :: set_visc_consts_CS_C
+      import :: set_visc_tv_C
+      import :: set_visc_visc_C
+      implicit none
+      type(Box_C), intent(in)                :: bxH0             !< The h-point box of the
+                                                                 !! whole column,
+                                                                 !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxQ0             !< The B-grid-index box of the
+                                                                 !! whole column,
+                                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(RealArray_C), intent(in)          :: u                !< The zonal velocity [L T-1 ~> m s-1].
+      type(RealArray_C), intent(in)          :: v                !< The meridional velocity [L T-1 ~> m s-1].
+      type(RealArray_C), intent(in)          :: h                !< Layer thicknesses [H ~> m or kg m-2].
+      type(RealArray_C), intent(in)          :: dz               !< Height change across layers [Z ~> m]
+      type(set_visc_tv_C), intent(in)        :: tv               !< A structure containing pointers to any
+                                                                 !! available thermodynamic fields. Absent fields
+                                                                 !! have NULL pointers.
+      type(set_visc_visc_C), intent(inout)   :: visc             !< A structure containing vertical viscosities and
+                                                                 !! related fields.
+      type(grid_core_C), intent(in)          :: Gcore            !< Persistent copies of the
+                                                                 !! core ocean grid fields
+      real(c_double), intent(in), value      :: Rad_Earth_L      !< The radius of the planet in rescaled units [L ~> m]
+      real(c_double), intent(in), value      :: Angstrom_H       !< A one-Angstrom thickness in the model thickness
+                                                                 !! units [H ~> m or kg m-2].
+      real(c_double), intent(in), value      :: Angstrom_Z       !< A one-Angstrom thickness in the model depth units
+                                                                 !! [Z ~> m].
+      real(c_double), intent(in), value      :: H_subroundoff    !< A thickness that is so small that it can be added
+                                                                 !! to a thickness of
+                                          !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                                       !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+      real(c_double), intent(in), value      :: dZ_subroundoff   !< A thickness in height units that is so small that
+                                                                 !! it can be added to a
+                                            !! vertical distance of Angstrom_Z or 1e-17 m without changing it at the bit
+                                                     !! level [Z ~> m].  This is the height equivalent of H_subroundoff.
+      real(c_double), intent(in), value      :: H_to_RZ          !< A constant that translates thickness units to the
+                                                                 !! units of
+                                                                 !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+      real(c_double), intent(in), value      :: RZ_to_H          !< A constant that translates mass per unit area units
+                                                                 !! to
+                                                                 !! thickness units [H R-1 Z-1 ~> m3 kg-2 or 1].
+      real(c_double), intent(in), value      :: m_to_H           !< A constant that translates distances in m to the
+                                                                 !! units of
+                                                                 !! thickness [H m-1 ~> 1 or kg m-3].
+      real(c_double), intent(in), value      :: g_Earth          !< The gravitational acceleration
+                                                                 !! [L2 Z-1 T-2 ~> m s-2].
+      real(c_double), intent(in), value      :: g_Earth_Z_T2     !< The gravitational acceleration in alternatively
+                                                                 !! rescaled units [Z T-2 ~> m s-2]
+      integer(c_int), intent(in), value      :: nk_rho_varies    !< The number of layers at the top where the
+                                                                 !! density does not track any target density.
+      integer(c_int), intent(in), value      :: nkml             !< The number of layers at the top that should be
+                                                                 !! treated
+                                                                 !! as parts of a homogeneous region.
+      real(c_double), intent(in), value      :: L_to_m           !< A constant that translates lengths in the units of
+                                                                 !! horizontal lengths to meters
+                                                                 !! [m L-1 ~> 1]
+      real(c_double), intent(in), value      :: L_to_Z           !< Convert lateral lengths to vertical distances
+                                                                 !! [Z L-1 ~> 1]
+      real(c_double), intent(in), value      :: Z_to_m           !< A constant that translates distances in the units
+                                                                 !! of depth to meters
+                                                                 !! [m Z-1 ~> 1]
+      type(BBL_opts_CS_C), intent(in)        :: CS               !< The control structure returned by a previous
+                                                                 !! call to set_visc_init.
+      type(set_visc_consts_CS_C), intent(in) :: consts           !< Persistent container copies of the init-time
+                                                                 !! constant arrays
+      type(RealArray_C), intent(inout)       :: bbl_u            !< BBL mean U current [L T-1 ~> m s-1]
+      type(RealArray_C), intent(inout)       :: bbl_v            !< BBL mean V current [L T-1 ~> m s-1]
+      logical(c_bool), intent(in), value     :: debug            !< If true, write verbose checksums for debugging
+                                                                 !! purposes.
+      type(c_ptr), intent(in), value         :: OBC              !< Open boundaries control structure
+      type(RealArray_C), intent(in)          :: por_face_areaU   !< fractional open area of U-faces [nondim]
+      type(RealArray_C), intent(in)          :: por_face_areaV   !< fractional open area of V-faces [nondim]
+      type(RealArray_C), intent(in)          :: por_layer_widthU !< fractional open width of U-faces [nondim]
+      type(RealArray_C), intent(in)          :: por_layer_widthV !< fractional open width of V-faces [nondim]
+    end subroutine turbotmp_set_viscous_bbl_tr_bridge
+  end interface
+
 contains
 
 !> Calculates the thickness of the bottom boundary layer and the viscosity within that layer.
@@ -476,7 +631,7 @@ end subroutine set_viscous_BBL
 
 !> The implementation of set_viscous_BBL (the root of its call tree): calculates the thickness of
 !! the bottom boundary layer and the viscosity within that layer.
-subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gcore, Rad_Earth_L, &
+subroutine set_viscous_BBL_TR_fortran(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gcore, Rad_Earth_L, &
                               Angstrom_H, Angstrom_Z, H_subroundoff, dZ_subroundoff, H_to_RZ, RZ_to_H, &
                               m_to_H, g_Earth, g_Earth_Z_T2, nk_rho_varies, nkml, L_to_m, L_to_Z, Z_to_m, &
                               CS, consts, bbl_u_a, bbl_v_a, debug, OBC, por_face_areaU_a, por_face_areaV_a, &
@@ -1599,6 +1754,203 @@ subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gco
   enddo ! end of m loop
   call bxHpref%free() ; call bxVdepth%free() ; call bxUdepth%free()
   call bxUbbl%free() ; call bxVbbl%free() ; call bxUml%free() ; call bxVml%free()
+end subroutine set_viscous_BBL_TR_fortran
+
+!> Runs set_viscous_BBL_TR_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the SET_VISCOUS_BBL_TR_MODE environment variable.
+subroutine set_viscous_BBL_TR(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gcore, Rad_Earth_L, &
+                              Angstrom_H, Angstrom_Z, H_subroundoff, dZ_subroundoff, H_to_RZ, RZ_to_H, &
+                              m_to_H, g_Earth, g_Earth_Z_T2, nk_rho_varies, nkml, L_to_m, L_to_Z, Z_to_m, &
+                              CS, consts, bbl_u_a, bbl_v_a, debug, OBC, por_face_areaU_a, por_face_areaV_a, &
+                              por_layer_widthU_a, por_layer_widthV_a)
+  type(Box_t),              intent(in)    :: bxH0 !< The h-point box of the
+                                                  !! whole column,
+                                                  !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),              intent(in)    :: bxQ0 !< The B-grid-index box of the
+                                                  !! whole column,
+                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(RealArray_t),        intent(in)    :: u_a  !< The zonal velocity [L T-1 ~> m s-1].
+  type(RealArray_t),        intent(in)    :: v_a  !< The meridional velocity [L T-1 ~> m s-1].
+  type(RealArray_t),        intent(in)    :: h_a  !< Layer thicknesses [H ~> m or kg m-2].
+  type(RealArray_t),        intent(in)    :: dz_a !< Height change across layers [Z ~> m]
+  type(set_visc_tv_type),   intent(in)    :: tv_a !< A structure containing pointers to any
+                                                  !! available thermodynamic fields. Absent fields
+                                                  !! have NULL pointers.
+  type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
+                                                  !! related fields.
+  type(grid_core_type),     intent(in)    :: Gcore !< Persistent copies of the
+                                                   !! core ocean grid fields
+  real,    intent(in) :: Rad_Earth_L !< The radius of the planet in rescaled units [L ~> m]
+  real,    intent(in) :: Angstrom_H !< A one-Angstrom thickness in the model thickness units [H ~> m or kg m-2].
+  real,    intent(in) :: Angstrom_Z !< A one-Angstrom thickness in the model depth units [Z ~> m].
+  real,    intent(in) :: H_subroundoff !< A thickness that is so small that it can be added to a thickness of
+                                       !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                                       !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+  real,    intent(in) :: dZ_subroundoff !< A thickness in height units that is so small that it can be added to a
+                                        !! vertical distance of Angstrom_Z or 1e-17 m without changing it at the bit
+                                        !! level [Z ~> m].  This is the height equivalent of H_subroundoff.
+  real,    intent(in) :: H_to_RZ !< A constant that translates thickness units to the units of
+                                 !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+  real,    intent(in) :: RZ_to_H !< A constant that translates mass per unit area units to
+                                 !! thickness units [H R-1 Z-1 ~> m3 kg-2 or 1].
+  real,    intent(in) :: m_to_H !< A constant that translates distances in m to the units of
+                                !! thickness [H m-1 ~> 1 or kg m-3].
+  real,    intent(in) :: g_Earth !< The gravitational acceleration [L2 Z-1 T-2 ~> m s-2].
+  real,    intent(in) :: g_Earth_Z_T2 !< The gravitational acceleration in alternatively rescaled units [Z T-2 ~> m s-2]
+  integer, intent(in) :: nk_rho_varies !< The number of layers at the top where the
+                                       !! density does not track any target density.
+  integer, intent(in) :: nkml !< The number of layers at the top that should be treated
+                              !! as parts of a homogeneous region.
+  real,    intent(in) :: L_to_m !< A constant that translates lengths in the units of horizontal lengths to meters
+                                !! [m L-1 ~> 1]
+  real,    intent(in) :: L_to_Z !< Convert lateral lengths to vertical distances
+                                !! [Z L-1 ~> 1]
+  real,    intent(in) :: Z_to_m !< A constant that translates distances in the units of depth to meters
+                                !! [m Z-1 ~> 1]
+  type(BBL_opts_CS),        intent(in)    :: CS   !< The control structure returned by a previous
+                                                  !! call to set_visc_init.
+  type(set_visc_consts_CS), intent(in)   :: consts !< Persistent container copies of the init-time
+                                                  !! constant arrays
+  type(RealArray_t),        intent(inout) :: bbl_u_a !< BBL mean U current [L T-1 ~> m s-1]
+  type(RealArray_t),        intent(inout) :: bbl_v_a !< BBL mean V current [L T-1 ~> m s-1]
+  logical,                  intent(in)    :: debug !< If true, write verbose checksums for debugging purposes.
+  type(ocean_OBC_type),     pointer       :: OBC  !< Open boundaries control structure
+  type(RealArray_t),        intent(in)    :: por_face_areaU_a !< fractional open area of U-faces [nondim]
+  type(RealArray_t),        intent(in)    :: por_face_areaV_a !< fractional open area of V-faces [nondim]
+  type(RealArray_t),        intent(in)    :: por_layer_widthU_a !< fractional open width of U-faces [nondim]
+  type(RealArray_t),        intent(in)    :: por_layer_widthV_a !< fractional open width of V-faces [nondim]
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c
+  type(RealArray_C)  :: u_c, v_c, h_c, dz_c, bbl_u_c, bbl_v_c, por_face_areaU_c, por_face_areaV_c, por_layer_widthU_c, &
+                        por_layer_widthV_c
+  logical(c_bool)    :: debug_c
+  type(c_ptr)        :: OBC_c
+  type(set_visc_tv_C) :: tv_cdesc
+  type(set_visc_visc_C) :: visc_cdesc
+  type(BBL_opts_CS_C) :: CS_cdesc
+  type(set_visc_consts_CS_C) :: consts_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "set_viscous_bbl_tr"
+  mode = getenv_mode("SET_VISCOUS_BBL_TR_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_u", u_a)
+        call rec%add("_v", v_a)
+        call rec%add("_h", h_a)
+        call rec%add("_dz", dz_a)
+        call record_set_visc_tv(rec, "_tv", tv_a, "")
+        call record_set_visc_tv(rec, "_tv", tv_a, "_before")
+        call record_set_visc_visc(rec, "_visc", visc_a, "")
+        call record_set_visc_visc(rec, "_visc", visc_a, "_before")
+        call rec%add("_bathyT", Gcore%bathyT)
+        call rec%add("_CoriolisBu", Gcore%CoriolisBu)
+        call rec%add("_dx_Cv", Gcore%dx_Cv)
+        call rec%add("_dy_Cu", Gcore%dy_Cu)
+        call rec%add("_mask2dCu", Gcore%mask2dCu)
+        call rec%add("_mask2dCv", Gcore%mask2dCv)
+        call rec%add("_mask2dT", Gcore%mask2dT)
+        call rec%add("_Rad_Earth_L", Rad_Earth_L)
+        call rec%add("_Angstrom_H", Angstrom_H)
+        call rec%add("_Angstrom_Z", Angstrom_Z)
+        call rec%add("_H_subroundoff", H_subroundoff)
+        call rec%add("_dZ_subroundoff", dZ_subroundoff)
+        call rec%add("_H_to_RZ", H_to_RZ)
+        call rec%add("_RZ_to_H", RZ_to_H)
+        call rec%add("_m_to_H", m_to_H)
+        call rec%add("_g_Earth", g_Earth)
+        call rec%add("_g_Earth_Z_T2", g_Earth_Z_T2)
+        call rec%add("_nk_rho_varies", nk_rho_varies)
+        call rec%add("_nkml", nkml)
+        call rec%add("_L_to_m", L_to_m)
+        call rec%add("_L_to_Z", L_to_Z)
+        call rec%add("_Z_to_m", Z_to_m)
+        call record_BBL_opts_CS(rec, "_CS", CS)
+        call record_set_visc_consts_CS(rec, "_consts", consts, "")
+        call record_set_visc_consts_CS(rec, "_consts", consts, "_before")
+        call rec%add("_bbl_u_before", bbl_u_a)
+        call rec%add("_bbl_v_before", bbl_v_a)
+        call rec%add("_debug", debug)
+        call rec%add("_OBC_associated", associated(OBC))
+        call rec%add("_por_face_areaU", por_face_areaU_a)
+        call rec%add("_por_face_areaV", por_face_areaV_a)
+        call rec%add("_por_layer_widthU", por_layer_widthU_a)
+        call rec%add("_por_layer_widthV", por_layer_widthV_a)
+      endif
+
+      call set_viscous_BBL_TR_fortran(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gcore, Rad_Earth_L, Angstrom_H, &
+                                      Angstrom_Z, H_subroundoff, dZ_subroundoff, H_to_RZ, RZ_to_H, m_to_H, g_Earth, &
+                                      g_Earth_Z_T2, nk_rho_varies, nkml, L_to_m, L_to_Z, Z_to_m, CS, consts, bbl_u_a, &
+                                      bbl_v_a, debug, OBC, por_face_areaU_a, por_face_areaV_a, por_layer_widthU_a, &
+                                      por_layer_widthV_a)
+
+      if (capture) then
+        call record_set_visc_visc(rec, "_visc", visc_a, "_after")
+        call rec%add("_bbl_u_after", bbl_u_a)
+        call rec%add("_bbl_v_after", bbl_v_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      u_c = u_a%to_c()
+      v_c = v_a%to_c()
+      h_c = h_a%to_c()
+      dz_c = dz_a%to_c()
+      tv_cdesc = set_visc_tv_to_c(tv_a)
+      visc_cdesc = set_visc_visc_to_c(visc_a)
+      CS_cdesc = BBL_opts_CS_to_c(CS)
+      consts_cdesc = set_visc_consts_CS_to_c(consts)
+      bbl_u_c = bbl_u_a%to_c()
+      bbl_v_c = bbl_v_a%to_c()
+      debug_c = debug
+      if (associated(OBC)) then
+        OBC_c = c_loc(OBC)
+      else
+        OBC_c = c_null_ptr
+      endif
+      por_face_areaU_c = por_face_areaU_a%to_c()
+      por_face_areaV_c = por_face_areaV_a%to_c()
+      por_layer_widthU_c = por_layer_widthU_a%to_c()
+      por_layer_widthV_c = por_layer_widthV_a%to_c()
+      call turbotmp_set_viscous_bbl_tr_bridge(bxH0_c, bxQ0_c, u_c, v_c, h_c, dz_c, tv_cdesc, visc_cdesc, Gcore%C, &
+                                              Rad_Earth_L, Angstrom_H, Angstrom_Z, H_subroundoff, dZ_subroundoff, &
+                                              H_to_RZ, RZ_to_H, m_to_H, g_Earth, g_Earth_Z_T2, &
+                                              int(nk_rho_varies, c_int), int(nkml, c_int), L_to_m, L_to_Z, Z_to_m, &
+                                              CS_cdesc, consts_cdesc, bbl_u_c, bbl_v_c, debug_c, OBC_c, &
+                                              por_face_areaU_c, por_face_areaV_c, por_layer_widthU_c, &
+                                              por_layer_widthV_c)
+#endif
+
+    case default
+      call set_viscous_BBL_TR_fortran(bxH0, bxQ0, u_a, v_a, h_a, dz_a, tv_a, visc_a, Gcore, Rad_Earth_L, Angstrom_H, &
+                                      Angstrom_Z, H_subroundoff, dZ_subroundoff, H_to_RZ, RZ_to_H, m_to_H, g_Earth, &
+                                      g_Earth_Z_T2, nk_rho_varies, nkml, L_to_m, L_to_Z, Z_to_m, CS, consts, bbl_u_a, &
+                                      bbl_v_a, debug, OBC, por_face_areaU_a, por_face_areaV_a, por_layer_widthU_a, &
+                                      por_layer_widthV_a)
+
+  end select
+
 end subroutine set_viscous_BBL_TR
 
 !> Determine the normalized open length of each interface, given the edge depths and normalized
@@ -2483,7 +2835,7 @@ end subroutine set_viscous_ML
 
 !> The implementation of set_viscous_ML (the root of its call tree): calculates the thickness of
 !! the surface boundary layer for applying an elevated viscosity.
-subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
+subroutine set_viscous_ML_TR_fortran(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
                              H_to_RZ, H_subroundoff, Angstrom_H, g_Earth, H_to_Z, Rho0, nk_rho_varies, &
                              nkml, CS, consts)
   type(Box_t),             intent(in)    :: bxH0 !< The h-point box of the
@@ -2869,6 +3221,148 @@ subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2
   enddo ! J-loop at v-points
 
   call bxUnkml%free()
+end subroutine set_viscous_ML_TR_fortran
+
+!> Runs set_viscous_ML_TR_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the SET_VISCOUS_ML_TR_MODE environment variable.
+subroutine set_viscous_ML_TR(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
+                             H_to_RZ, H_subroundoff, Angstrom_H, g_Earth, H_to_Z, Rho0, nk_rho_varies, &
+                             nkml, CS, consts)
+  type(Box_t),             intent(in)    :: bxH0 !< The h-point box of the
+                                                 !! whole column,
+                                                 !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),             intent(in)    :: bxQ0 !< The B-grid-index box of the
+                                                 !! whole column,
+                                                 !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(RealArray_t),       intent(in)    :: u_a  !< The zonal velocity [L T-1 ~> m s-1].
+  type(RealArray_t),       intent(in)    :: v_a  !< The meridional velocity [L T-1 ~> m s-1].
+  type(RealArray_t),       intent(in)    :: h_a  !< Layer thicknesses [H ~> m or kg m-2].
+  type(set_visc_tv_type),  intent(in)    :: tv_a !< A structure containing pointers to any available
+                                                 !! thermodynamic fields. Absent fields have
+                                                 !! NULL pointers.
+  type(set_visc_forces_type), intent(in) :: forces_a !< A structure with the driving mechanical forces
+  type(RealArray_t),       intent(in)    :: U_star_2d_a !< The wind friction velocity in thickness-based units,
+                                                        !! calculated using the Boussinesq reference density or the
+                                                        !! time-evolving surface density in non-Boussinesq mode
+                                                        !! [H T-1 ~> m s-1 or kg m-2 s-1]
+  type(set_visc_visc_type), intent(inout) :: visc_a !< A structure containing vertical viscosities and
+                                                 !! related fields.
+  real,                    intent(in)    :: dt   !< Time increment [T ~> s].
+  type(grid_core_type),    intent(in)    :: Gcore !< Persistent copies of the
+                                                  !! core ocean grid fields
+  real,    intent(in) :: H_to_RZ !< A constant that translates thickness units to the units of
+                                 !! mass per unit area [R Z H-1 ~> kg m-3 or 1].
+  real,    intent(in) :: H_subroundoff !< A thickness that is so small that it can be added to a thickness of
+                                       !! Angstrom or larger without changing it at the bit level [H ~> m or kg m-2].
+                                       !! If Angstrom is 0 or exceedingly small, this is negligible compared to 1e-17 m.
+  real,    intent(in) :: Angstrom_H !< A one-Angstrom thickness in the model thickness units [H ~> m or kg m-2].
+  real,    intent(in) :: g_Earth !< The gravitational acceleration [L2 Z-1 T-2 ~> m s-2].
+  real,    intent(in) :: H_to_Z !< A constant that translates thickness units to the units of
+                                !! depth [Z H-1 ~> 1 or m3 kg-1].
+  real,    intent(in) :: Rho0 !< The density used in the Boussinesq approximation or nominal
+                              !! density used to convert depths into mass units [R ~> kg m-3].
+  integer, intent(in) :: nk_rho_varies !< The number of layers at the top where the
+                                       !! density does not track any target density.
+  integer, intent(in) :: nkml !< The number of layers at the top that should be treated
+                              !! as parts of a homogeneous region.
+  type(ML_opts_CS),        intent(in)    :: CS   !< The control structure returned by a previous
+                                                 !! call to set_visc_init.
+  type(set_visc_consts_CS), intent(in)  :: consts !< Persistent container copies of the init-time
+                                                 !! constant arrays
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c
+  type(RealArray_C)  :: u_c, v_c, h_c, U_star_2d_c
+  type(set_visc_tv_C) :: tv_cdesc
+  type(set_visc_forces_C) :: forces_cdesc
+  type(set_visc_visc_C) :: visc_cdesc
+  type(ML_opts_CS_C) :: CS_cdesc
+  type(set_visc_consts_CS_C) :: consts_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "set_viscous_ml_tr"
+  mode = getenv_mode("SET_VISCOUS_ML_TR_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_u", u_a)
+        call rec%add("_v", v_a)
+        call rec%add("_h", h_a)
+        call record_set_visc_tv(rec, "_tv", tv_a, "")
+        call record_set_visc_tv(rec, "_tv", tv_a, "_before")
+        call record_set_visc_forces(rec, "_forces", forces_a, "")
+        call record_set_visc_forces(rec, "_forces", forces_a, "_before")
+        call rec%add("_U_star_2d", U_star_2d_a)
+        call record_set_visc_visc(rec, "_visc", visc_a, "")
+        call record_set_visc_visc(rec, "_visc", visc_a, "_before")
+        call rec%add("_dt", dt)
+        call rec%add("_CoriolisBu", Gcore%CoriolisBu)
+        call rec%add("_mask2dCu", Gcore%mask2dCu)
+        call rec%add("_mask2dCv", Gcore%mask2dCv)
+        call rec%add("_H_to_RZ", H_to_RZ)
+        call rec%add("_H_subroundoff", H_subroundoff)
+        call rec%add("_Angstrom_H", Angstrom_H)
+        call rec%add("_g_Earth", g_Earth)
+        call rec%add("_H_to_Z", H_to_Z)
+        call rec%add("_Rho0", Rho0)
+        call rec%add("_nk_rho_varies", nk_rho_varies)
+        call rec%add("_nkml", nkml)
+        call record_ML_opts_CS(rec, "_CS", CS)
+        call record_set_visc_consts_CS(rec, "_consts", consts, "")
+        call record_set_visc_consts_CS(rec, "_consts", consts, "_before")
+      endif
+
+      call set_viscous_ML_TR_fortran(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
+                                     H_to_RZ, H_subroundoff, Angstrom_H, g_Earth, H_to_Z, Rho0, nk_rho_varies, nkml, &
+                                     CS, consts)
+
+      if (capture) then
+        call record_set_visc_visc(rec, "_visc", visc_a, "_after")
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      u_c = u_a%to_c()
+      v_c = v_a%to_c()
+      h_c = h_a%to_c()
+      tv_cdesc = set_visc_tv_to_c(tv_a)
+      forces_cdesc = set_visc_forces_to_c(forces_a)
+      U_star_2d_c = U_star_2d_a%to_c()
+      visc_cdesc = set_visc_visc_to_c(visc_a)
+      CS_cdesc = ML_opts_CS_to_c(CS)
+      consts_cdesc = set_visc_consts_CS_to_c(consts)
+      call turbotmp_set_viscous_ml_tr_bridge(bxH0_c, bxQ0_c, u_c, v_c, h_c, tv_cdesc, forces_cdesc, U_star_2d_c, &
+                                             visc_cdesc, dt, Gcore%C, H_to_RZ, H_subroundoff, Angstrom_H, g_Earth, &
+                                             H_to_Z, Rho0, int(nk_rho_varies, c_int), int(nkml, c_int), CS_cdesc, &
+                                             consts_cdesc)
+#endif
+
+    case default
+      call set_viscous_ML_TR_fortran(bxH0, bxQ0, u_a, v_a, h_a, tv_a, forces_a, U_star_2d_a, visc_a, dt, Gcore, &
+                                     H_to_RZ, H_subroundoff, Angstrom_H, g_Earth, H_to_Z, Rho0, nk_rho_varies, nkml, &
+                                     CS, consts)
+
+  end select
+
 end subroutine set_viscous_ML_TR
 
 !> The ice-shelf part of set_viscous_ML: calculates the thickness of the top boundary layer and

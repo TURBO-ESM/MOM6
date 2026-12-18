@@ -7,15 +7,21 @@
 !! C++ kernels pass, with its converter and capture helper, kept beside MOM_EOS.
 module MOM_EOS_containers
 
-use iso_c_binding,    only : c_int, c_bool, c_double
-use MOM_EOS,          only : EOS_type
-use MOM_EOS_linear,   only : linear_EOS
-use MOM_EOS_Wright,   only : buggy_Wright_EOS
-use turbotmp_helperF, only : io_recorder
+use iso_c_binding,     only : c_int, c_bool, c_double, c_null_char
+use array_mod,         only : RealArray_t, RealArray_C
+use box_mod,           only : Box_t, Box_C
+use MOM_EOS,           only : EOS_type, analytic_int_density_dz_fortran
+use MOM_EOS,           only : analytic_int_specific_vol_dp_fortran
+use MOM_EOS_linear,    only : linear_EOS
+use MOM_EOS_Wright,    only : buggy_Wright_EOS
+use MOM_error_handler, only : is_root_pe
+use posix,             only : mkdir_posix
+use turbotmp_helperF,  only : io_recorder, getenv_mode, already_recorded, mark_recorded
+use turbotmp_helperF,  only : TIMH_runAMREX, TIMH_capture, TIMH_runFORTRAN
 
 implicit none ; private
 
-public EOS_C, EOS_to_c, record_EOS
+public EOS_C, EOS_to_c, record_EOS, analytic_int_density_dz, analytic_int_specific_vol_dp
 
 ! A note on unit descriptions in comments: MOM6 uses units that can be rescaled for dimensional
 ! consistency testing. These are noted in comments with units like Z, H, L, and T, along with
@@ -82,6 +88,106 @@ type, bind(C) :: EOS_C
   real(c_double)  :: Wright_three       !< buggy_Wright_EOS%three, a constant that can be adjusted
                                         !! to recreate some bugs [nondim]
 end type EOS_C
+
+!----------------------------------------
+! C interface (bridge to C++)
+!----------------------------------------
+interface
+  !> Bridge for the analytic_int_density_dz subroutine
+  subroutine turbotmp_analytic_int_density_dz_bridge(bxH0, bxU0, bxV0, bxHface, T, S, e, rho_ref, rho_0, G_e, EOS, &
+                                                     dpa, intz_dpa, intx_dpa, inty_dpa, bathyT, SSH, dz_neglect, &
+                                                     MassWghtInterp, Z_0p) bind(C)
+    use iso_c_binding, only : c_double, c_int
+    use array_mod, only : RealArray_C
+    use box_mod, only : Box_C
+    import :: EOS_C
+    implicit none
+    type(Box_C), intent(in)           :: bxH0           !< The h-point box of the whole column,
+                                                        !! [isc:iec, jsc:jec, 1:nz]
+    type(Box_C), intent(in)           :: bxU0           !< The u-point box of the whole column,
+                                                        !! [IscB:IecB, jsc:jec, 1:nz]
+    type(Box_C), intent(in)           :: bxV0           !< The v-point box of the whole column,
+                                                        !! [isc:iec, JscB:JecB, 1:nz]
+    type(Box_C), intent(in)           :: bxHface        !< h-points on both sides of the u and v faces,
+                                                        !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+    type(RealArray_C), intent(in)     :: T              !< Potential temperature referenced to the surface [C ~> degC]
+    type(RealArray_C), intent(in)     :: S              !< Salinity [S ~> ppt]
+    type(RealArray_C), intent(in)     :: e              !< Height of interfaces [Z ~> m]
+    real(c_double), intent(in), value :: rho_ref        !< A mean density [R ~> kg m-3], that is
+                                                        !! subtracted out to reduce the magnitude of each of the
+                                                        !! integrals.
+    real(c_double), intent(in), value :: rho_0          !< A density [R ~> kg m-3], that is used
+                                                        !! to calculate the pressure (as p~=-z*rho_0*G_e)
+                                                        !! used in the equation of state.
+    real(c_double), intent(in), value :: G_e            !< The Earth's gravitational acceleration
+                                                        !! [L2 Z-1 T-2 ~> m s-2]
+    type(EOS_C), intent(in)           :: EOS            !< Equation of state structure
+    type(RealArray_C), intent(inout)  :: dpa            !< The change in the pressure anomaly
+                                                        !! across the layer [R L2 T-2 ~> Pa]
+    type(RealArray_C), intent(inout)  :: intz_dpa       !< The integral through the thickness of the
+                                                        !! layer of the pressure anomaly relative to the
+                                                        !! anomaly at the top of the layer [R L2 Z T-2 ~> Pa m]
+    type(RealArray_C), intent(inout)  :: intx_dpa       !< The integral in x of the difference between
+                                                        !! the pressure anomaly at the top and bottom of the
+                                                        !! layer divided by the x grid spacing [R L2 T-2 ~> Pa]
+    type(RealArray_C), intent(inout)  :: inty_dpa       !< The integral in y of the difference between
+                                                        !! the pressure anomaly at the top and bottom of the
+                                                        !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
+    type(RealArray_C), intent(in)     :: bathyT         !< The depth of the bathymetry [Z ~> m]
+    type(RealArray_C), intent(in)     :: SSH            !< The sea surface height [Z ~> m]
+    real(c_double), intent(in), value :: dz_neglect     !< A miniscule thickness change [Z ~> m]
+    integer(c_int), intent(in), value :: MassWghtInterp !< A flag indicating whether and how to use
+                                                        !! mass weighting to interpolate T/S in integrals
+    type(RealArray_C), intent(in)     :: Z_0p           !< The height at which the pressure is 0 [Z ~> m]
+  end subroutine turbotmp_analytic_int_density_dz_bridge
+
+  !> Bridge for the analytic_int_specific_vol_dp subroutine
+  subroutine turbotmp_analytic_int_specific_vol_dp_bridge(bxH0, bxQ0, bxU0, bxV0, bxHdza, T, S, p, alpha_ref, EOS, &
+                                                          dza, intp_dza, intx_dza, inty_dza, bathyP, P_surf, &
+                                                          dP_tiny, MassWghtInterp) bind(C)
+    use iso_c_binding, only : c_double, c_int
+    use array_mod, only : RealArray_C
+    use box_mod, only : Box_C
+    import :: EOS_C
+    implicit none
+    type(Box_C), intent(in)           :: bxH0           !< The h-point box of the whole column,
+                                                        !! [isc:iec, jsc:jec, 1:nz]
+    type(Box_C), intent(in)           :: bxQ0           !< The B-grid-index box of the whole column,
+                                                        !! [IscB:IecB, JscB:JecB, 1:nz]
+    type(Box_C), intent(in)           :: bxU0           !< The u-point box of the whole column,
+                                                        !! [IscB:IecB, jsc:jec, 1:nz]
+    type(Box_C), intent(in)           :: bxV0           !< The v-point box of the whole column,
+                                                        !! [isc:iec, JscB:JecB, 1:nz]
+    type(Box_C), intent(in)           :: bxHdza         !< h-points where dza is computed,
+                                            !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in i
+                                            !! if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is computed
+    type(RealArray_C), intent(in)     :: T              !< Potential temperature referenced to the surface [C ~> degC]
+    type(RealArray_C), intent(in)     :: S              !< Salinity [S ~> ppt]
+    type(RealArray_C), intent(in)     :: p              !< Interface pressures [R L2 T-2 ~> Pa].
+    real(c_double), intent(in), value :: alpha_ref      !< A mean specific volume that is subtracted out
+                                                  !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1]
+                                               !! The calculation is mathematically identical with different values of
+                                                        !! alpha_ref, but this reduces the effects of roundoff.
+    type(EOS_C), intent(in)           :: EOS            !< Equation of state structure
+    type(RealArray_C), intent(inout)  :: dza            !< The change in the geopotential anomaly across
+                                                        !! the layer [L2 T-2 ~> m2 s-2]
+    type(RealArray_C), intent(inout)  :: intp_dza       !< The integral in pressure through the layer of the
+                                                  !! geopotential anomaly relative to the anomaly at the bottom of the
+                                                        !! layer [R L4 T-4 ~> Pa m2 s-2]
+    type(RealArray_C), intent(inout)  :: intx_dza       !< The integral in x of the difference between the
+                                                 !! geopotential anomaly at the top and bottom of the layer divided by
+                                                        !! the x grid spacing [L2 T-2 ~> m2 s-2]
+    type(RealArray_C), intent(inout)  :: inty_dza       !< The integral in y of the difference between the
+                                                 !! geopotential anomaly at the top and bottom of the layer divided by
+                                                        !! the y grid spacing [L2 T-2 ~> m2 s-2]
+    type(RealArray_C), intent(in)     :: bathyP         !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
+    type(RealArray_C), intent(in)     :: P_surf         !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
+    real(c_double), intent(in), value :: dP_tiny        !< A miniscule pressure change with
+                                                        !! the same units as p_t [R L2 T-2 ~> Pa]
+    integer(c_int), intent(in), value :: MassWghtInterp !< A flag indicating whether and how to use
+                                                        !! mass weighting to interpolate T/S in integrals
+  end subroutine turbotmp_analytic_int_specific_vol_dp_bridge
+end interface
 
 contains
 
@@ -174,5 +280,262 @@ subroutine record_EOS(rec, prefix, EOS)
   call rec%add(prefix//"_lin_dRho_dp", real(cdesc%lin_dRho_dp))
   call rec%add(prefix//"_Wright_three", real(cdesc%Wright_three))
 end subroutine record_EOS
+
+!> Runs analytic_int_density_dz_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the ANALYTIC_INT_DENSITY_DZ_MODE environment variable.
+subroutine analytic_int_density_dz(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                                   intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, MassWghtInterp, &
+                                   Z_0p_a)
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                              !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: e_a !< Height of interfaces [Z ~> m]
+  real,                 intent(in)  :: rho_ref !< A mean density [R ~> kg m-3], that is
+                                           !! subtracted out to reduce the magnitude of each of the
+                                           !! integrals.
+  real,                 intent(in)  :: rho_0 !< A density [R ~> kg m-3], that is used
+                                           !! to calculate the pressure (as p~=-z*rho_0*G_e)
+                                           !! used in the equation of state.
+  real,                 intent(in)  :: G_e !< The Earth's gravitational acceleration
+                                           !! [L2 Z-1 T-2 ~> m s-2]
+  type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
+  type(RealArray_t),  intent(inout) :: dpa_a !< The change in the pressure anomaly
+                                           !! across the layer [R L2 T-2 ~> Pa]
+  type(RealArray_t),  intent(inout) :: intz_dpa_a !< The integral through the thickness of the
+                                           !! layer of the pressure anomaly relative to the
+                                           !! anomaly at the top of the layer [R L2 Z T-2 ~> Pa m]
+  type(RealArray_t),  intent(inout) :: intx_dpa_a !< The integral in x of the difference between
+                                          !! the pressure anomaly at the top and bottom of the
+                                          !! layer divided by the x grid spacing [R L2 T-2 ~> Pa]
+  type(RealArray_t),  intent(inout) :: inty_dpa_a !< The integral in y of the difference between
+                                          !! the pressure anomaly at the top and bottom of the
+                                          !! layer divided by the y grid spacing [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: bathyT_a !< The depth of the bathymetry [Z ~> m]
+  type(RealArray_t),    intent(in)  :: SSH_a !< The sea surface height [Z ~> m]
+  real,                 intent(in)  :: dz_neglect !< A miniscule thickness change [Z ~> m]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+                                          !! mass weighting to interpolate T/S in integrals
+  type(RealArray_t),    intent(in)  :: Z_0p_a !< The height at which the pressure is 0 [Z ~> m]
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxU0_c, bxV0_c, bxHface_c
+  type(RealArray_C)  :: T_c, S_c, e_c, dpa_c, intz_dpa_c, intx_dpa_c, inty_dpa_c, bathyT_c, SSH_c, Z_0p_c
+  type(EOS_C)        :: EOS_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "analytic_int_density_dz"
+  mode = getenv_mode("ANALYTIC_INT_DENSITY_DZ_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_T", T_a)
+        call rec%add("_S", S_a)
+        call rec%add("_e", e_a)
+        call rec%add("_rho_ref", rho_ref)
+        call rec%add("_rho_0", rho_0)
+        call rec%add("_G_e", G_e)
+        call record_EOS(rec, "_EOS", EOS)
+        call rec%add("_dpa_before", dpa_a)
+        call rec%add("_intz_dpa_before", intz_dpa_a)
+        call rec%add("_intx_dpa_before", intx_dpa_a)
+        call rec%add("_inty_dpa_before", inty_dpa_a)
+        call rec%add("_bathyT", bathyT_a)
+        call rec%add("_SSH", SSH_a)
+        call rec%add("_dz_neglect", dz_neglect)
+        call rec%add("_MassWghtInterp", MassWghtInterp)
+        call rec%add("_Z_0p", Z_0p_a)
+      endif
+
+      call analytic_int_density_dz_fortran(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                                           intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
+                                           MassWghtInterp, Z_0p_a)
+
+      if (capture) then
+        call rec%add("_dpa_after", dpa_a)
+        call rec%add("_intz_dpa_after", intz_dpa_a)
+        call rec%add("_intx_dpa_after", intx_dpa_a)
+        call rec%add("_inty_dpa_after", inty_dpa_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHface_c = bxHface%to_c()
+      T_c = T_a%to_c()
+      S_c = S_a%to_c()
+      e_c = e_a%to_c()
+      EOS_cdesc = EOS_to_c(EOS)
+      dpa_c = dpa_a%to_c()
+      intz_dpa_c = intz_dpa_a%to_c()
+      intx_dpa_c = intx_dpa_a%to_c()
+      inty_dpa_c = inty_dpa_a%to_c()
+      bathyT_c = bathyT_a%to_c()
+      SSH_c = SSH_a%to_c()
+      Z_0p_c = Z_0p_a%to_c()
+      call turbotmp_analytic_int_density_dz_bridge(bxH0_c, bxU0_c, bxV0_c, bxHface_c, T_c, S_c, e_c, rho_ref, rho_0, &
+                                                   G_e, EOS_cdesc, dpa_c, intz_dpa_c, intx_dpa_c, inty_dpa_c, &
+                                                   bathyT_c, SSH_c, dz_neglect, int(MassWghtInterp, c_int), Z_0p_c)
+#endif
+
+    case default
+      call analytic_int_density_dz_fortran(bxH0, bxU0, bxV0, bxHface, T_a, S_a, e_a, rho_ref, rho_0, G_e, EOS, dpa_a, &
+                                           intz_dpa_a, intx_dpa_a, inty_dpa_a, bathyT_a, SSH_a, dz_neglect, &
+                                           MassWghtInterp, Z_0p_a)
+
+  end select
+
+end subroutine analytic_int_density_dz
+
+!> Runs analytic_int_specific_vol_dp_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the ANALYTIC_INT_SPECIFIC_VOL_DP_MODE environment variable.
+subroutine analytic_int_specific_vol_dp(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
+                                        intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, &
+                                        MassWghtInterp)
+  type(Box_t),         intent(in)  :: bxH0 !< The h-point box of the whole column, [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxQ0 !< The B-grid-index box of the whole column, [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxU0 !< The u-point box of the whole column, [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),         intent(in)  :: bxV0 !< The v-point box of the whole column, [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),         intent(in)  :: bxHdza !< h-points where dza is computed,
+                                             !! [is-halo:ie+halo, js-halo:je+halo, ks:ke], extended to [Isq:Ieq+1] in i
+                                             !! if intx_dza is computed and to [Jsq:Jeq+1] in j if inty_dza is computed
+  type(RealArray_t),    intent(in)  :: T_a !< Potential temperature referenced to the surface [C ~> degC]
+  type(RealArray_t),    intent(in)  :: S_a !< Salinity [S ~> ppt]
+  type(RealArray_t),    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
+  real,                 intent(in)  :: alpha_ref !< A mean specific volume that is subtracted out
+                            !! to reduce the magnitude of each of the integrals [R-1 ~> m3 kg-1]
+                            !! The calculation is mathematically identical with different values of
+                            !! alpha_ref, but this reduces the effects of roundoff.
+  type(EOS_type),       intent(in)  :: EOS !< Equation of state structure
+  type(RealArray_t),    intent(inout) :: dza_a !< The change in the geopotential anomaly across
+                            !! the layer [L2 T-2 ~> m2 s-2]
+  type(RealArray_t),    intent(inout) :: intp_dza_a !< The integral in pressure through the layer of the
+                            !! geopotential anomaly relative to the anomaly at the bottom of the
+                            !! layer [R L4 T-4 ~> Pa m2 s-2]
+  type(RealArray_t),    intent(inout) :: intx_dza_a !< The integral in x of the difference between the
+                            !! geopotential anomaly at the top and bottom of the layer divided by
+                            !! the x grid spacing [L2 T-2 ~> m2 s-2]
+  type(RealArray_t),    intent(inout) :: inty_dza_a !< The integral in y of the difference between the
+                            !! geopotential anomaly at the top and bottom of the layer divided by
+                            !! the y grid spacing [L2 T-2 ~> m2 s-2]
+  type(RealArray_t),    intent(in)  :: bathyP_a  !< The pressure at the bathymetry [R L2 T-2 ~> Pa]
+  type(RealArray_t),    intent(in)  :: P_surf_a !< The pressure at the ocean surface [R L2 T-2 ~> Pa]
+  real,                 intent(in)  :: dP_tiny !< A miniscule pressure change with
+                            !! the same units as p_t [R L2 T-2 ~> Pa]
+  integer,              intent(in)  :: MassWghtInterp !< A flag indicating whether and how to use
+                            !! mass weighting to interpolate T/S in integrals
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHdza_c
+  type(RealArray_C)  :: T_c, S_c, p_c, dza_c, intp_dza_c, intx_dza_c, inty_dza_c, bathyP_c, P_surf_c
+  type(EOS_C)        :: EOS_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "analytic_int_specific_vol_dp"
+  mode = getenv_mode("ANALYTIC_INT_SPECIFIC_VOL_DP_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHdza", bxHdza)
+        call rec%add("_T", T_a)
+        call rec%add("_S", S_a)
+        call rec%add("_p", p_a)
+        call rec%add("_alpha_ref", alpha_ref)
+        call record_EOS(rec, "_EOS", EOS)
+        call rec%add("_dza_before", dza_a)
+        call rec%add("_intp_dza_before", intp_dza_a)
+        call rec%add("_intx_dza_before", intx_dza_a)
+        call rec%add("_inty_dza_before", inty_dza_a)
+        call rec%add("_bathyP", bathyP_a)
+        call rec%add("_P_surf", P_surf_a)
+        call rec%add("_dP_tiny", dP_tiny)
+        call rec%add("_MassWghtInterp", MassWghtInterp)
+      endif
+
+      call analytic_int_specific_vol_dp_fortran(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
+                                                intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, &
+                                                MassWghtInterp)
+
+      if (capture) then
+        call rec%add("_dza_after", dza_a)
+        call rec%add("_intp_dza_after", intp_dza_a)
+        call rec%add("_intx_dza_after", intx_dza_a)
+        call rec%add("_inty_dza_after", inty_dza_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHdza_c = bxHdza%to_c()
+      T_c = T_a%to_c()
+      S_c = S_a%to_c()
+      p_c = p_a%to_c()
+      EOS_cdesc = EOS_to_c(EOS)
+      dza_c = dza_a%to_c()
+      intp_dza_c = intp_dza_a%to_c()
+      intx_dza_c = intx_dza_a%to_c()
+      inty_dza_c = inty_dza_a%to_c()
+      bathyP_c = bathyP_a%to_c()
+      P_surf_c = P_surf_a%to_c()
+      call turbotmp_analytic_int_specific_vol_dp_bridge(bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHdza_c, T_c, S_c, p_c, &
+                                                        alpha_ref, EOS_cdesc, dza_c, intp_dza_c, intx_dza_c, &
+                                                        inty_dza_c, bathyP_c, P_surf_c, dP_tiny, &
+                                                        int(MassWghtInterp, c_int))
+#endif
+
+    case default
+      call analytic_int_specific_vol_dp_fortran(bxH0, bxQ0, bxU0, bxV0, bxHdza, T_a, S_a, p_a, alpha_ref, EOS, dza_a, &
+                                                intp_dza_a, intx_dza_a, inty_dza_a, bathyP_a, P_surf_a, dP_tiny, &
+                                                MassWghtInterp)
+
+  end select
+
+end subroutine analytic_int_specific_vol_dp
 
 end module MOM_EOS_containers

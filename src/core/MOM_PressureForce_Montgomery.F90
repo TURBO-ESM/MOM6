@@ -8,11 +8,11 @@
 !> Provides the Montgomery potential form of pressure gradient
 module MOM_PressureForce_Mont
 
-use iso_c_binding, only : c_bool, c_double, c_int
+use iso_c_binding, only : c_bool, c_double, c_int, c_null_char, c_ptr, c_loc, c_null_ptr
 use array_mod, only : RealArray_t, RealArray_C
-use box_mod, only : Box_t
+use box_mod, only : Box_t, Box_C
 use MOM_density_integrals, only : int_specific_vol_dp_TR
-use MOM_density_integrals, only : PressureForce_tv_type
+use MOM_density_integrals, only : PressureForce_tv_type, PressureForce_tv_C, record_PressureForce_tv
 use MOM_diag_mediator, only : post_data, register_diag_field
 use MOM_diag_mediator, only : safe_alloc_ptr, diag_ctrl, time_type
 use MOM_error_handler, only : MOM_error, MOM_mesg, FATAL, WARNING, is_root_pe
@@ -20,14 +20,20 @@ use MOM_file_parser, only : get_param, log_param, log_version, param_file_type
 use MOM_grid, only : ocean_grid_type
 use MOM_grid_containers, only : grid_core_type
 use MOM_domains, only : MOM_domain_type
-use MOM_self_attr_load, only : calc_SAL, SAL_CS, SAL_scalar_CS
+use MOM_self_attr_load, only : calc_SAL, SAL_CS, SAL_scalar_CS, SAL_scalar_CS_C, record_SAL_scalar_CS
 use MOM_tidal_forcing, only : calc_tidal_forcing, tidal_forcing_CS
 use MOM_unit_scaling, only : unit_scale_type
 use MOM_variables, only : thermo_var_ptrs
 use MOM_verticalGrid, only : verticalGrid_type
 use MOM_EOS, only : calculate_density, calculate_density_derivs
 use MOM_EOS, only : query_compressible
-use turbotmp_helperF, only : io_recorder
+use turbotmp_helperF, only : io_recorder, getenv_mode, already_recorded, mark_recorded, TIMH_runAMREX, TIMH_capture
+use turbotmp_helperF, only : TIMH_runFORTRAN
+use posix, only : mkdir_posix
+#ifdef _TIM
+use MOM_density_integrals, only : PressureForce_tv_to_c
+use MOM_self_attr_load, only : SAL_scalar_CS_to_c
+#endif
 
 implicit none ; private
 
@@ -143,6 +149,202 @@ type, public :: PressureForce_Mont_CS ; private
   type(tidal_forcing_CS), pointer :: tides_CSp => NULL() !< The tidal forcing control structure
 end type PressureForce_Mont_CS
 
+  !----------------------------------------
+  ! C interface (bridge to C++)
+  !----------------------------------------
+  interface
+    !> Bridge for the Set_pbce_Bouss subroutine
+    subroutine turbotmp_set_pbce_bouss_bridge(bxH0, bxQ0, bxHface, e, tv, Gcore, vgrid, Rho0, GFS_scale, pbce, &
+                                              rho_star, nkblock) bind(C)
+      use iso_c_binding, only : c_double, c_int
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_grid_containers, only : grid_core_C
+      use MOM_density_integrals, only : PressureForce_tv_C
+      import :: PF_vgrid_consts_CS_C
+      implicit none
+      type(Box_C), intent(in)                :: bxH0      !< The h-point box of the whole column,
+                                                          !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxQ0      !< The B-grid-index box of the whole column,
+                                                          !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)                :: bxHface   !< h-points on both sides of the u and v faces,
+                                                          !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(RealArray_C), intent(in)          :: e         !< Interface height [Z ~> m].
+      type(PressureForce_tv_C), intent(in)   :: tv        !< Thermodynamic variables
+      type(grid_core_C), intent(in)          :: Gcore     !< Persistent copies of the core ocean grid fields
+      type(PF_vgrid_consts_CS_C), intent(in) :: vgrid     !< The vertical grid constants
+      real(c_double), intent(in), value      :: Rho0      !< The "Boussinesq" ocean density [R ~> kg m-3].
+      real(c_double), intent(in), value      :: GFS_scale !< Ratio between gravity applied to top
+                                                          !! interface and the gravitational acceleration of
+                                                          !! the planet [nondim]. Usually this ratio is 1.
+      type(RealArray_C), intent(inout)       :: pbce      !< The baroclinic pressure anomaly in each layer due
+                                                          !! to free surface height anomalies
+                                                          !! [L2 T-2 H-1 ~> m s-2].
+      type(RealArray_C), intent(in)          :: rho_star  !< The layer densities (maybe compressibility
+                                                          !! compensated), times g/rho_0 [L2 Z-1 T-2 ~> m s-2].
+      integer(c_int), intent(in), value      :: nkblock   !< The number of vertical levels in each block for the
+                                                          !! variable density
+                                                 !! near-surface layer.  This is needed to determine whether rho_star is
+                                                          !! compressibility compensated or not.
+    end subroutine turbotmp_set_pbce_bouss_bridge
+
+    !> Bridge for the Set_pbce_nonBouss subroutine
+    subroutine turbotmp_set_pbce_nonbouss_bridge(bxH0, bxQ0, bxHface, bxHintI, p, tv, vgrid, GFS_scale, pbce, &
+                                                 alpha_star) bind(C)
+      use iso_c_binding, only : c_double
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_density_integrals, only : PressureForce_tv_C
+      import :: PF_vgrid_consts_CS_C
+      implicit none
+      type(Box_C), intent(in)                :: bxH0       !< The h-point box of the whole column,
+                                                           !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxQ0       !< The B-grid-index box of the whole column,
+                                                           !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)                :: bxHface    !< h-points on both sides of the u and v faces,
+                                                           !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(Box_C), intent(in)                :: bxHintI    !< Interior interfaces, [is:ie, js:je, ks+1:ke]
+      type(RealArray_C), intent(in)          :: p          !< Interface pressures [R L2 T-2 ~> Pa].
+      type(PressureForce_tv_C), intent(in)   :: tv         !< Thermodynamic variables
+      type(PF_vgrid_consts_CS_C), intent(in) :: vgrid      !< The vertical grid constants
+      real(c_double), intent(in), value      :: GFS_scale  !< Ratio between gravity applied to top
+                                                           !! interface and the gravitational acceleration of
+                                                           !! the planet [nondim]. Usually this ratio is 1.
+      type(RealArray_C), intent(inout)       :: pbce       !< The baroclinic pressure anomaly in each
+                                                           !! layer due to free surface height anomalies
+                                                           !! [L2 H-1 T-2 ~> m4 kg-1 s-2].
+      type(RealArray_C), intent(in)          :: alpha_star !< The layer specific volumes
+                                                           !! (maybe compressibility compensated) [R-1 ~> m3 kg-1].
+    end subroutine turbotmp_set_pbce_nonbouss_bridge
+
+    !> Bridge for the PressureForce_Mont_Bouss subroutine
+    subroutine turbotmp_pressureforce_mont_bouss_bridge(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h, tv, PFu, &
+                                                        PFv, Gcore, vgrid, CS, PFu_bc_diag, PFv_bc_diag, p_atm, e_sal, &
+                                                        e_tide_eq, e_tide_sal, pbce, eta) bind(C)
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_grid_containers, only : grid_core_C
+      use MOM_density_integrals, only : PressureForce_tv_C
+      import :: PF_Mont_opts_CS_C
+      import :: PF_vgrid_consts_CS_C
+      implicit none
+      type(Box_C), intent(in)                :: bxH0        !< The h-point box of the whole column,
+                                                            !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxQ0        !< The B-grid-index box of the whole column,
+                                                            !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)                :: bxU0        !< The u-point box of the whole column,
+                                                            !! [IscB:IecB, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxV0        !< The v-point box of the whole column,
+                                                            !! [isc:iec, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)                :: bxHface     !< h-points on both sides of the u and v faces,
+                                                            !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(Box_C), intent(in)                :: bxHbuf      !< h-points beside the faces in the mixed and buffer
+                                                            !! layers,
+                                                            !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+      type(Box_C), intent(in)                :: bxHisop     !< h-points beside the faces in the interior layers,
+                                                            !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
+      type(RealArray_C), intent(in)          :: h           !< Layer thickness [H ~> m].
+      type(PressureForce_tv_C), intent(in)   :: tv          !< Thermodynamic variables.
+      type(RealArray_C), intent(inout)       :: PFu         !< Zonal acceleration due to pressure gradients
+                                                            !! (equal to -dM/dx) [L T-2 ~> m s-2].
+      type(RealArray_C), intent(inout)       :: PFv         !< Meridional acceleration due to pressure gradients
+                                                            !! (equal to -dM/dy) [L T-2 ~> m s-2].
+      type(grid_core_C), intent(in)          :: Gcore       !< Persistent copies of the core ocean grid fields
+      type(PF_vgrid_consts_CS_C), intent(in) :: vgrid       !< The vertical grid constants
+      type(PF_Mont_opts_CS_C), intent(in)    :: CS          !< Montgomery potential PGF options
+      type(RealArray_C), intent(inout)       :: PFu_bc_diag !< Zonal accelerations due to
+                                                            !! pressure gradients deriving from density
+                                                            !! gradients within layers [L T-2 ~> m s-2].
+      type(RealArray_C), intent(inout)       :: PFv_bc_diag !< Meridional accelerations due
+                                                            !! to pressure gradients deriving from density
+                                                            !! gradients within layers [L T-2 ~> m s-2].
+      type(RealArray_C), intent(in)          :: p_atm       !< The pressure at the ice-ocean or
+                                                            !! atmosphere-ocean [R L2 T-2 ~> Pa].
+      type(RealArray_C), intent(in)          :: e_sal       !< The bottom geopotential anomaly due to self-attraction
+                                                            !! and loading [Z ~> m].
+      type(RealArray_C), intent(in)          :: e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from
+                                                            !! astronomical sources
+                                                            !! [Z ~> m].
+      type(RealArray_C), intent(in)          :: e_tide_sal  !< Bottom geopotential anomaly due to harmonic
+                                                            !! self-attraction and loading
+                                                            !! specific to tides, in depth units [Z ~> m].
+      type(RealArray_C), intent(inout)       :: pbce        !< The baroclinic pressure anomaly in
+                                                            !! each layer due to free surface height anomalies
+                                                            !! [L2 T-2 H-1 ~> m s-2].
+      type(RealArray_C), intent(inout)       :: eta         !< Free surface height [H ~> m].
+    end subroutine turbotmp_pressureforce_mont_bouss_bridge
+
+    !> Bridge for the PressureForce_Mont_nonBouss subroutine
+    subroutine turbotmp_pressureforce_mont_nonbouss_bridge(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, &
+                                                           bxHhalo, h, tv, PFu, PFv, Gcore, vgrid, Domain, Z_to_m, CS, &
+                                                           sal_opts, SAL_CSp, PFu_bc_diag, PFv_bc_diag, p_atm, e_sal, &
+                                                           e_tide_eq, e_tide_sal, pbce, eta) bind(C)
+      use iso_c_binding, only : c_double, c_ptr
+      use array_mod, only : RealArray_C
+      use box_mod, only : Box_C
+      use MOM_grid_containers, only : grid_core_C
+      use MOM_density_integrals, only : PressureForce_tv_C
+      use MOM_self_attr_load, only : SAL_scalar_CS_C
+      import :: PF_Mont_opts_CS_C
+      import :: PF_vgrid_consts_CS_C
+      implicit none
+      type(Box_C), intent(in)                :: bxH0        !< The h-point box of the whole column,
+                                                            !! [isc:iec, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxQ0        !< The B-grid-index box of the whole column,
+                                                            !! [IscB:IecB, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)                :: bxU0        !< The u-point box of the whole column,
+                                                            !! [IscB:IecB, jsc:jec, 1:nz]
+      type(Box_C), intent(in)                :: bxV0        !< The v-point box of the whole column,
+                                                            !! [isc:iec, JscB:JecB, 1:nz]
+      type(Box_C), intent(in)                :: bxHface     !< h-points on both sides of the u and v faces,
+                                                            !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+      type(Box_C), intent(in)                :: bxHintI     !< Interior interfaces, [is:ie, js:je, ks+1:ke]
+      type(Box_C), intent(in)                :: bxHbuf      !< h-points beside the faces in the mixed and buffer
+                                                            !! layers,
+                                                            !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+      type(Box_C), intent(in)                :: bxHisop     !< h-points beside the faces in the interior
+                                                            !! layers,
+                                                            !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
+      type(Box_C), intent(in)                :: bxHhalo     !< h-points with a halo of one point,
+                                                            !! [is-1:ie+1, js-1:je+1, ks:ke]
+      type(RealArray_C), intent(in)          :: h           !< Layer thickness, [H ~> kg m-2].
+      type(PressureForce_tv_C), intent(in)   :: tv          !< Thermodynamic variables.
+      type(RealArray_C), intent(inout)       :: PFu         !< Zonal acceleration due to pressure gradients
+                                                            !! (equal to -dM/dx) [L T-2 ~> m s-2].
+      type(RealArray_C), intent(inout)       :: PFv         !< Meridional acceleration due to pressure gradients
+                                                            !! (equal to -dM/dy) [L T-2 ~> m s-2].
+      type(grid_core_C), intent(in)          :: Gcore       !< Persistent copies of the core ocean grid fields
+      type(PF_vgrid_consts_CS_C), intent(in) :: vgrid       !< The vertical grid constants
+      type(c_ptr), intent(in), value         :: Domain      !< The ocean model domain,
+                                                            !! passed whole to calc_SAL
+      real(c_double), intent(in), value      :: Z_to_m      !< Converts depths to m in calc_SAL's
+                                                            !! reproducing sums [m Z-1 ~> 1]
+      type(PF_Mont_opts_CS_C), intent(in)    :: CS          !< Montgomery potential PGF options
+      type(SAL_scalar_CS_C), intent(in)      :: sal_opts    !< SAL options and reference bottom pressure
+      type(c_ptr), intent(in), value         :: SAL_CSp     !< SAL control structure
+      type(RealArray_C), intent(inout)       :: PFu_bc_diag !< Zonal accelerations due to
+                                                            !! pressure gradients deriving from density
+                                                            !! gradients within layers [L T-2 ~> m s-2].
+      type(RealArray_C), intent(inout)       :: PFv_bc_diag !< Meridional accelerations due
+                                                            !! to pressure gradients deriving from density
+                                                            !! gradients within layers [L T-2 ~> m s-2].
+      type(RealArray_C), intent(in)          :: p_atm       !< The pressure at the ice-ocean or
+                                                            !! atmosphere-ocean [R L2 T-2 ~> Pa].
+      type(RealArray_C), intent(inout)       :: e_sal       !< Bottom geopotential anomaly due to self-attraction and
+                                                            !! loading [Z ~> m].
+      type(RealArray_C), intent(in)          :: e_tide_eq   !< Bottom geopotential anomaly due to tidal forces from
+                                                            !! astronomical sources [Z ~> m].
+      type(RealArray_C), intent(in)          :: e_tide_sal  !< Bottom geopotential anomaly due to harmonic
+                                                            !! self-attraction and loading
+                                                            !! specific to tides [Z ~> m].
+      type(RealArray_C), intent(inout)       :: pbce        !< The baroclinic pressure anomaly in
+                                                            !! each layer due to free surface height anomalies,
+                                                            !! [L2 T-2 H-1 ~> m s-2 or m4 kg-1 s-2].
+      type(RealArray_C), intent(inout)       :: eta         !< The total column mass used to calculate
+                                                            !! PFu and PFv [H ~> kg m-2].
+    end subroutine turbotmp_pressureforce_mont_nonbouss_bridge
+  end interface
+
 contains
 
 !> Converts a PF_Mont_opts_CS to its bind(C) mirror.
@@ -240,8 +442,8 @@ end subroutine record_PF_vgrid_consts_CS
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, h_a, tv_a, &
-                                       PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, &
+subroutine PressureForce_Mont_nonBouss_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, &
+                                       h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, &
                                        PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, &
                                        pbce_a, eta_a)
   type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
@@ -612,6 +814,201 @@ subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI,
 
   call tv_tmp_a%free()
   call p_a%free() ; call alpha_star_a%free() ; call dz_geo_a%free() ; call SSH_a%free()
+end subroutine PressureForce_Mont_nonBouss_fortran
+
+!> Runs PressureForce_Mont_nonBouss_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the PRESSUREFORCE_MONT_NONBOUSS_MODE environment variable.
+subroutine PressureForce_Mont_nonBouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, h_a, tv_a, &
+                                       PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, SAL_CSp, &
+                                       PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, e_tide_sal_a, &
+                                       pbce_a, eta_a)
+  type(Box_t),                                intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                                  !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                                intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                                  !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                                intent(in)  :: bxU0 !< The u-point box of the whole column,
+                                                                  !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),                                intent(in)  :: bxV0 !< The v-point box of the whole column,
+                                                                  !! [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),                                intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                                intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
+  type(Box_t),                                intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
+                                                                    !! layers,
+                                                                    !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+  type(Box_t),                                intent(in)  :: bxHisop !< h-points beside the faces in the interior
+                                                                     !! layers,
+                                                                     !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
+  type(Box_t),                                intent(in)  :: bxHhalo !< h-points with a halo of one point,
+                                                                     !! [is-1:ie+1, js-1:je+1, ks:ke]
+  type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
+  type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
+  type(MOM_domain_type),                    pointer, intent(in) :: Domain !< The ocean model domain,
+                                                                          !! passed whole to calc_SAL
+  real,                                     intent(in)  :: Z_to_m !< Converts depths to m in calc_SAL's
+                                                                  !! reproducing sums [m Z-1 ~> 1]
+  type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness, [H ~> kg m-2].
+  type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables.
+  type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration due to pressure gradients
+                                                                 !! (equal to -dM/dx) [L T-2 ~> m s-2].
+  type(RealArray_t),                         intent(inout) :: PFv_a !< Meridional acceleration due to pressure gradients
+                                                                 !! (equal to -dM/dy) [L T-2 ~> m s-2].
+  type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
+  type(SAL_scalar_CS),                        intent(in)  :: sal_opts !< SAL options and reference bottom pressure
+  type(SAL_CS),                               pointer     :: SAL_CSp !< SAL control structure
+  type(RealArray_t),                          intent(inout) :: PFu_bc_diag_a !< Zonal accelerations due to
+                                                                 !! pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
+  type(RealArray_t),                          intent(inout) :: PFv_bc_diag_a !< Meridional accelerations due
+                                                                 !! to pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
+  type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
+                                                                 !! atmosphere-ocean [R L2 T-2 ~> Pa].
+  type(RealArray_t),                          intent(inout) :: &
+    e_sal_a     !< Bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_eq_a !< Bottom geopotential anomaly due to tidal forces from astronomical sources [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_sal_a  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides [Z ~> m].
+  type(RealArray_t),                          intent(inout) :: pbce_a !< The baroclinic pressure anomaly in
+                                                                 !! each layer due to free surface height anomalies,
+                                                                 !! [L2 T-2 H-1 ~> m s-2 or m4 kg-1 s-2].
+  type(RealArray_t),                          intent(inout) :: eta_a !< The total column mass used to calculate
+                                                                 !! PFu and PFv [H ~> kg m-2].
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHface_c, bxHintI_c, bxHbuf_c, bxHisop_c, bxHhalo_c
+  type(RealArray_C)  :: h_c, PFu_c, PFv_c, PFu_bc_diag_c, PFv_bc_diag_c, p_atm_c, e_sal_c, e_tide_eq_c, e_tide_sal_c, &
+                        pbce_c, eta_c
+  type(c_ptr)        :: Domain_c, SAL_CSp_c
+  type(PressureForce_tv_C) :: tv_cdesc
+  type(PF_vgrid_consts_CS_C) :: vgrid_cdesc
+  type(PF_Mont_opts_CS_C) :: CS_cdesc
+  type(SAL_scalar_CS_C) :: sal_opts_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "pressureforce_mont_nonbouss"
+  mode = getenv_mode("PRESSUREFORCE_MONT_NONBOUSS_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_bxHintI", bxHintI)
+        call rec%add("_bxHbuf", bxHbuf)
+        call rec%add("_bxHisop", bxHisop)
+        call rec%add("_bxHhalo", bxHhalo)
+        call rec%add("_h", h_a)
+        call record_PressureForce_tv(rec, "_tv", tv_a, "")
+        call record_PressureForce_tv(rec, "_tv", tv_a, "_before")
+        call rec%add("_PFu_before", PFu_a)
+        call rec%add("_PFv_before", PFv_a)
+        call rec%add("_bathyT", Gcore%bathyT)
+        call rec%add("_IdxCu", Gcore%IdxCu)
+        call rec%add("_IdyCv", Gcore%IdyCv)
+        call rec%add("_meanSL", Gcore%meanSL)
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "")
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "_before")
+        call rec%add("_Domain_associated", associated(Domain))
+        call rec%add("_Z_to_m", Z_to_m)
+        call record_PF_Mont_opts_CS(rec, "_CS", CS)
+        call record_SAL_scalar_CS(rec, "_sal_opts", sal_opts, "")
+        call record_SAL_scalar_CS(rec, "_sal_opts", sal_opts, "_before")
+        call rec%add("_SAL_CSp_associated", associated(SAL_CSp))
+        call rec%add("_PFu_bc_diag_before", PFu_bc_diag_a)
+        call rec%add("_PFv_bc_diag_before", PFv_bc_diag_a)
+        call rec%add("_p_atm", p_atm_a)
+        call rec%add("_e_sal_before", e_sal_a)
+        call rec%add("_e_tide_eq", e_tide_eq_a)
+        call rec%add("_e_tide_sal", e_tide_sal_a)
+        call rec%add("_pbce_before", pbce_a)
+        call rec%add("_eta_before", eta_a)
+      endif
+
+      call PressureForce_Mont_nonBouss_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, &
+                                               h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, &
+                                               SAL_CSp, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
+                                               e_tide_sal_a, pbce_a, eta_a)
+
+      if (capture) then
+        call rec%add("_PFu_after", PFu_a)
+        call rec%add("_PFv_after", PFv_a)
+        call rec%add("_PFu_bc_diag_after", PFu_bc_diag_a)
+        call rec%add("_PFv_bc_diag_after", PFv_bc_diag_a)
+        call rec%add("_e_sal_after", e_sal_a)
+        call rec%add("_pbce_after", pbce_a)
+        call rec%add("_eta_after", eta_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHface_c = bxHface%to_c()
+      bxHintI_c = bxHintI%to_c()
+      bxHbuf_c = bxHbuf%to_c()
+      bxHisop_c = bxHisop%to_c()
+      bxHhalo_c = bxHhalo%to_c()
+      h_c = h_a%to_c()
+      tv_cdesc = PressureForce_tv_to_c(tv_a)
+      PFu_c = PFu_a%to_c()
+      PFv_c = PFv_a%to_c()
+      vgrid_cdesc = PF_vgrid_consts_CS_to_c(vgrid)
+      if (associated(Domain)) then
+        Domain_c = c_loc(Domain)
+      else
+        Domain_c = c_null_ptr
+      endif
+      CS_cdesc = PF_Mont_opts_CS_to_c(CS)
+      sal_opts_cdesc = SAL_scalar_CS_to_c(sal_opts)
+      if (associated(SAL_CSp)) then
+        SAL_CSp_c = c_loc(SAL_CSp)
+      else
+        SAL_CSp_c = c_null_ptr
+      endif
+      PFu_bc_diag_c = PFu_bc_diag_a%to_c()
+      PFv_bc_diag_c = PFv_bc_diag_a%to_c()
+      p_atm_c = p_atm_a%to_c()
+      e_sal_c = e_sal_a%to_c()
+      e_tide_eq_c = e_tide_eq_a%to_c()
+      e_tide_sal_c = e_tide_sal_a%to_c()
+      pbce_c = pbce_a%to_c()
+      eta_c = eta_a%to_c()
+      call turbotmp_pressureforce_mont_nonbouss_bridge(bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHface_c, bxHintI_c, bxHbuf_c, &
+                                                       bxHisop_c, bxHhalo_c, h_c, tv_cdesc, PFu_c, PFv_c, Gcore%C, &
+                                                       vgrid_cdesc, Domain_c, Z_to_m, CS_cdesc, sal_opts_cdesc, &
+                                                       SAL_CSp_c, PFu_bc_diag_c, PFv_bc_diag_c, p_atm_c, e_sal_c, &
+                                                       e_tide_eq_c, e_tide_sal_c, pbce_c, eta_c)
+#endif
+
+    case default
+      call PressureForce_Mont_nonBouss_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHintI, bxHbuf, bxHisop, bxHhalo, &
+                                               h_a, tv_a, PFu_a, PFv_a, Gcore, vgrid, Domain, Z_to_m, CS, sal_opts, &
+                                               SAL_CSp, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
+                                               e_tide_sal_a, pbce_a, eta_a)
+
+  end select
+
 end subroutine PressureForce_Mont_nonBouss
 
 !> \brief Boussinesq Montgomery-potential form of pressure gradient
@@ -621,8 +1018,8 @@ end subroutine PressureForce_Mont_nonBouss
 !! To work, the following fields must be set outside of the usual (is:ie,js:je)
 !! range before this subroutine is called:
 !!   h(isB:ie+1,jsB:je+1), T(isB:ie+1,jsB:je+1), and S(isB:ie+1,jsB:je+1).
-subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
-                                    vgrid, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
+subroutine PressureForce_Mont_Bouss_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, &
+                                    Gcore, vgrid, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
                                     e_tide_sal_a, pbce_a, eta_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
@@ -919,6 +1316,164 @@ subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxH
 
   call tv_tmp_a%free()
   call e_a%free() ; call rho_star_a%free()
+end subroutine PressureForce_Mont_Bouss_fortran
+
+!> Runs PressureForce_Mont_Bouss_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the PRESSUREFORCE_MONT_BOUSS_MODE environment variable.
+subroutine PressureForce_Mont_Bouss(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, Gcore, &
+                                    vgrid, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, e_tide_eq_a, &
+                                    e_tide_sal_a, pbce_a, eta_a)
+  type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                              !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxU0 !< The u-point box of the whole column,
+                                                              !! [IscB:IecB, jsc:jec, 1:nz]
+  type(Box_t),                              intent(in)  :: bxV0 !< The v-point box of the whole column,
+                                                              !! [isc:iec, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                              intent(in)  :: bxHbuf !< h-points beside the faces in the mixed and buffer
+                                                                  !! layers,
+                                                                  !! [Isq:Ieq+1, Jsq:Jeq+1, 1:nkmb]
+  type(Box_t),                              intent(in)  :: bxHisop !< h-points beside the faces in the interior layers,
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, nkmb+1:nz]
+  type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
+  type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
+  type(RealArray_t),                          intent(in)  :: h_a !< Layer thickness [H ~> m].
+  type(PressureForce_tv_type), target,        intent(in)  :: tv_a !< Thermodynamic variables.
+  type(RealArray_t),                          intent(inout) :: PFu_a !< Zonal acceleration due to pressure gradients
+                                                                 !! (equal to -dM/dx) [L T-2 ~> m s-2].
+  type(RealArray_t),                         intent(inout) :: PFv_a !< Meridional acceleration due to pressure gradients
+                                                                 !! (equal to -dM/dy) [L T-2 ~> m s-2].
+  type(PF_Mont_opts_CS),                      intent(in)  :: CS  !< Montgomery potential PGF options
+  type(RealArray_t),                          intent(inout) :: PFu_bc_diag_a !< Zonal accelerations due to
+                                                                 !! pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
+  type(RealArray_t),                          intent(inout) :: PFv_bc_diag_a !< Meridional accelerations due
+                                                                 !! to pressure gradients deriving from density
+                                                                 !! gradients within layers [L T-2 ~> m s-2].
+  type(RealArray_t),                          intent(in)  :: p_atm_a !< The pressure at the ice-ocean or
+                                                                !! atmosphere-ocean [R L2 T-2 ~> Pa].
+  type(RealArray_t),                          intent(in)  :: &
+    e_sal_a     !< The bottom geopotential anomaly due to self-attraction and loading [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_eq_a !< Bottom geopotential anomaly due to tidal forces from astronomical sources
+                !! [Z ~> m].
+  type(RealArray_t),                          intent(in)  :: &
+    e_tide_sal_a  !< Bottom geopotential anomaly due to harmonic self-attraction and loading
+                !! specific to tides, in depth units [Z ~> m].
+  type(RealArray_t),                          intent(inout) :: pbce_a      !< The baroclinic pressure anomaly in
+                                                                !! each layer due to free surface height anomalies
+                                                                !! [L2 T-2 H-1 ~> m s-2].
+  type(RealArray_t),                          intent(inout) :: eta_a      !< Free surface height [H ~> m].
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHface_c, bxHbuf_c, bxHisop_c
+  type(RealArray_C)  :: h_c, PFu_c, PFv_c, PFu_bc_diag_c, PFv_bc_diag_c, p_atm_c, e_sal_c, e_tide_eq_c, e_tide_sal_c, &
+                        pbce_c, eta_c
+  type(PressureForce_tv_C) :: tv_cdesc
+  type(PF_vgrid_consts_CS_C) :: vgrid_cdesc
+  type(PF_Mont_opts_CS_C) :: CS_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "pressureforce_mont_bouss"
+  mode = getenv_mode("PRESSUREFORCE_MONT_BOUSS_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_bxU0", bxU0)
+        call rec%add("_bxV0", bxV0)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_bxHbuf", bxHbuf)
+        call rec%add("_bxHisop", bxHisop)
+        call rec%add("_h", h_a)
+        call record_PressureForce_tv(rec, "_tv", tv_a, "")
+        call record_PressureForce_tv(rec, "_tv", tv_a, "_before")
+        call rec%add("_PFu_before", PFu_a)
+        call rec%add("_PFv_before", PFv_a)
+        call rec%add("_bathyT", Gcore%bathyT)
+        call rec%add("_IdxCu", Gcore%IdxCu)
+        call rec%add("_IdyCv", Gcore%IdyCv)
+        call rec%add("_meanSL", Gcore%meanSL)
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "")
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "_before")
+        call record_PF_Mont_opts_CS(rec, "_CS", CS)
+        call rec%add("_PFu_bc_diag_before", PFu_bc_diag_a)
+        call rec%add("_PFv_bc_diag_before", PFv_bc_diag_a)
+        call rec%add("_p_atm", p_atm_a)
+        call rec%add("_e_sal", e_sal_a)
+        call rec%add("_e_tide_eq", e_tide_eq_a)
+        call rec%add("_e_tide_sal", e_tide_sal_a)
+        call rec%add("_pbce_before", pbce_a)
+        call rec%add("_eta_before", eta_a)
+      endif
+
+      call PressureForce_Mont_Bouss_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, &
+                                            Gcore, vgrid, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, &
+                                            e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
+
+      if (capture) then
+        call rec%add("_PFu_after", PFu_a)
+        call rec%add("_PFv_after", PFv_a)
+        call rec%add("_PFu_bc_diag_after", PFu_bc_diag_a)
+        call rec%add("_PFv_bc_diag_after", PFv_bc_diag_a)
+        call rec%add("_pbce_after", pbce_a)
+        call rec%add("_eta_after", eta_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      bxU0_c = bxU0%to_c()
+      bxV0_c = bxV0%to_c()
+      bxHface_c = bxHface%to_c()
+      bxHbuf_c = bxHbuf%to_c()
+      bxHisop_c = bxHisop%to_c()
+      h_c = h_a%to_c()
+      tv_cdesc = PressureForce_tv_to_c(tv_a)
+      PFu_c = PFu_a%to_c()
+      PFv_c = PFv_a%to_c()
+      vgrid_cdesc = PF_vgrid_consts_CS_to_c(vgrid)
+      CS_cdesc = PF_Mont_opts_CS_to_c(CS)
+      PFu_bc_diag_c = PFu_bc_diag_a%to_c()
+      PFv_bc_diag_c = PFv_bc_diag_a%to_c()
+      p_atm_c = p_atm_a%to_c()
+      e_sal_c = e_sal_a%to_c()
+      e_tide_eq_c = e_tide_eq_a%to_c()
+      e_tide_sal_c = e_tide_sal_a%to_c()
+      pbce_c = pbce_a%to_c()
+      eta_c = eta_a%to_c()
+      call turbotmp_pressureforce_mont_bouss_bridge(bxH0_c, bxQ0_c, bxU0_c, bxV0_c, bxHface_c, bxHbuf_c, bxHisop_c, &
+                                                    h_c, tv_cdesc, PFu_c, PFv_c, Gcore%C, vgrid_cdesc, CS_cdesc, &
+                                                    PFu_bc_diag_c, PFv_bc_diag_c, p_atm_c, e_sal_c, e_tide_eq_c, &
+                                                    e_tide_sal_c, pbce_c, eta_c)
+#endif
+
+    case default
+      call PressureForce_Mont_Bouss_fortran(bxH0, bxQ0, bxU0, bxV0, bxHface, bxHbuf, bxHisop, h_a, tv_a, PFu_a, PFv_a, &
+                                            Gcore, vgrid, CS, PFu_bc_diag_a, PFv_bc_diag_a, p_atm_a, e_sal_a, &
+                                            e_tide_eq_a, e_tide_sal_a, pbce_a, eta_a)
+
+  end select
+
 end subroutine PressureForce_Mont_Bouss
 
 !> The Fortran-only work the Montgomery forms need done before them: checks that the module is
@@ -1032,7 +1587,8 @@ end subroutine PressureForce_Mont_post
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the free surface height.
-subroutine Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, nkblock)
+subroutine Set_pbce_Bouss_fortran(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, &
+                          nkblock)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -1175,11 +1731,109 @@ subroutine Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GF
       enddo
     enddo
   endif
+end subroutine Set_pbce_Bouss_fortran
+
+!> Runs Set_pbce_Bouss_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the SET_PBCE_BOUSS_MODE environment variable.
+subroutine Set_pbce_Bouss(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, nkblock)
+  type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                              !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(grid_core_type),                     intent(in)  :: Gcore !< Persistent copies of the core ocean grid fields
+  type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
+  type(RealArray_t),                    intent(in)  :: e_a !< Interface height [Z ~> m].
+  type(PressureForce_tv_type),          intent(in)  :: tv_a !< Thermodynamic variables
+  real,                                 intent(in)  :: Rho0 !< The "Boussinesq" ocean density [R ~> kg m-3].
+  real,                                 intent(in)  :: GFS_scale !< Ratio between gravity applied to top
+                                                            !! interface and the gravitational acceleration of
+                                                            !! the planet [nondim]. Usually this ratio is 1.
+  type(RealArray_t),                    intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each layer due
+                                                            !! to free surface height anomalies
+                                                            !! [L2 T-2 H-1 ~> m s-2].
+  type(RealArray_t),                    intent(in)  :: rho_star_a !< The layer densities (maybe compressibility
+                                                            !! compensated), times g/rho_0 [L2 Z-1 T-2 ~> m s-2].
+  integer, intent(in) :: nkblock !< The number of vertical levels in each block for the variable density
+                                 !! near-surface layer.  This is needed to determine whether rho_star is
+                                 !! compressibility compensated or not.
+
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c, bxHface_c
+  type(RealArray_C)  :: e_c, pbce_c, rho_star_c
+  type(PressureForce_tv_C) :: tv_cdesc
+  type(PF_vgrid_consts_CS_C) :: vgrid_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "set_pbce_bouss"
+  mode = getenv_mode("SET_PBCE_BOUSS_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_e", e_a)
+        call record_PressureForce_tv(rec, "_tv", tv_a, "")
+        call record_PressureForce_tv(rec, "_tv", tv_a, "_before")
+        call rec%add("_meanSL", Gcore%meanSL)
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "")
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "_before")
+        call rec%add("_Rho0", Rho0)
+        call rec%add("_GFS_scale", GFS_scale)
+        call rec%add("_pbce_before", pbce_a)
+        call rec%add("_rho_star", rho_star_a)
+        call rec%add("_nkblock", nkblock)
+      endif
+
+      call Set_pbce_Bouss_fortran(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, &
+                                  nkblock)
+
+      if (capture) then
+        call rec%add("_pbce_after", pbce_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      bxHface_c = bxHface%to_c()
+      e_c = e_a%to_c()
+      tv_cdesc = PressureForce_tv_to_c(tv_a)
+      vgrid_cdesc = PF_vgrid_consts_CS_to_c(vgrid)
+      pbce_c = pbce_a%to_c()
+      rho_star_c = rho_star_a%to_c()
+      call turbotmp_set_pbce_bouss_bridge(bxH0_c, bxQ0_c, bxHface_c, e_c, tv_cdesc, Gcore%C, vgrid_cdesc, Rho0, &
+                                          GFS_scale, pbce_c, rho_star_c, int(nkblock, c_int))
+#endif
+
+    case default
+      call Set_pbce_Bouss_fortran(bxH0, bxQ0, bxHface, e_a, tv_a, Gcore, vgrid, Rho0, GFS_scale, pbce_a, rho_star_a, &
+                                  nkblock)
+
+  end select
+
 end subroutine Set_pbce_Bouss
 
 !> Determines the partial derivative of the acceleration due
 !! to pressure forces with the column mass.
-subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
+subroutine Set_pbce_nonBouss_fortran(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
   type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
                                                               !! [isc:iec, jsc:jec, 1:nz]
   type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
@@ -1307,6 +1961,96 @@ subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS
       pbce(i,j,k) = pbce(i,j,k) + dpbce(i,j)
     enddo
   endif
+
+end subroutine Set_pbce_nonBouss_fortran
+
+!> Runs Set_pbce_nonBouss_fortran, a capture of its inputs and outputs, or the C++/AMReX bridge,
+!! as selected by the SET_PBCE_NONBOUSS_MODE environment variable.
+subroutine Set_pbce_nonBouss(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
+  type(Box_t),                              intent(in)  :: bxH0 !< The h-point box of the whole column,
+                                                              !! [isc:iec, jsc:jec, 1:nz]
+  type(Box_t),                              intent(in)  :: bxQ0 !< The B-grid-index box of the whole column,
+                                                              !! [IscB:IecB, JscB:JecB, 1:nz]
+  type(Box_t),                              intent(in)  :: bxHface !< h-points on both sides of the u and v faces,
+                                                                   !! [Isq:Ieq+1, Jsq:Jeq+1, ks:ke]
+  type(Box_t),                              intent(in)  :: bxHintI !< Interior interfaces, [is:ie, js:je, ks+1:ke]
+  type(PF_vgrid_consts_CS),                 intent(in)  :: vgrid !< The vertical grid constants
+  type(RealArray_t),                    intent(in)  :: p_a !< Interface pressures [R L2 T-2 ~> Pa].
+  type(PressureForce_tv_type),          intent(in)  :: tv_a !< Thermodynamic variables
+  real,                                 intent(in)  :: GFS_scale !< Ratio between gravity applied to top
+                                                          !! interface and the gravitational acceleration of
+                                                          !! the planet [nondim]. Usually this ratio is 1.
+  type(RealArray_t),                    intent(inout) :: pbce_a !< The baroclinic pressure anomaly in each
+                                                          !! layer due to free surface height anomalies
+                                                          !! [L2 H-1 T-2 ~> m4 kg-1 s-2].
+  type(RealArray_t),                    intent(in)  :: alpha_star_a !< The layer specific volumes
+                                                          !! (maybe compressibility compensated) [R-1 ~> m3 kg-1].
+  ! Local variables
+  integer            :: mode, rc
+  type(Box_C)        :: bxH0_c, bxQ0_c, bxHface_c, bxHintI_c
+  type(RealArray_C)  :: p_c, pbce_c, alpha_star_c
+  type(PressureForce_tv_C) :: tv_cdesc
+  type(PF_vgrid_consts_CS_C) :: vgrid_cdesc
+  type(io_recorder)  :: rec
+  logical            :: capture
+  character(len=80)  :: kernel
+  character(len=100) :: dir
+  character(len=256) :: binFile, metaFile
+
+  kernel = "set_pbce_nonbouss"
+  mode = getenv_mode("SET_PBCE_NONBOUSS_MODE", default=TIMH_runFORTRAN)
+
+  select case (mode)
+
+    case (TIMH_capture)
+      capture = (.not. already_recorded(trim(kernel))) .and. is_root_pe()
+      if (capture) then
+        dir = "capture"
+        rc = mkdir_posix(trim(dir) // c_null_char, int(o'755', c_int))
+        binFile  = trim(dir) // "/" // trim(kernel) // ".bin"
+        metaFile = trim(dir) // "/" // trim(kernel) // ".meta"
+        call rec%open_write(binFile, metaFile)
+        call rec%add("_bxH0", bxH0)
+        call rec%add("_bxQ0", bxQ0)
+        call rec%add("_bxHface", bxHface)
+        call rec%add("_bxHintI", bxHintI)
+        call rec%add("_p", p_a)
+        call record_PressureForce_tv(rec, "_tv", tv_a, "")
+        call record_PressureForce_tv(rec, "_tv", tv_a, "_before")
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "")
+        call record_PF_vgrid_consts_CS(rec, "_vgrid", vgrid, "_before")
+        call rec%add("_GFS_scale", GFS_scale)
+        call rec%add("_pbce_before", pbce_a)
+        call rec%add("_alpha_star", alpha_star_a)
+      endif
+
+      call Set_pbce_nonBouss_fortran(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
+
+      if (capture) then
+        call rec%add("_pbce_after", pbce_a)
+        call rec%close()
+        call mark_recorded(trim(kernel))
+      endif
+
+#ifdef _TIM
+    case (TIMH_runAMREX)
+      bxH0_c = bxH0%to_c()
+      bxQ0_c = bxQ0%to_c()
+      bxHface_c = bxHface%to_c()
+      bxHintI_c = bxHintI%to_c()
+      p_c = p_a%to_c()
+      tv_cdesc = PressureForce_tv_to_c(tv_a)
+      vgrid_cdesc = PF_vgrid_consts_CS_to_c(vgrid)
+      pbce_c = pbce_a%to_c()
+      alpha_star_c = alpha_star_a%to_c()
+      call turbotmp_set_pbce_nonbouss_bridge(bxH0_c, bxQ0_c, bxHface_c, bxHintI_c, p_c, tv_cdesc, vgrid_cdesc, &
+                                             GFS_scale, pbce_c, alpha_star_c)
+#endif
+
+    case default
+      call Set_pbce_nonBouss_fortran(bxH0, bxQ0, bxHface, bxHintI, p_a, tv_a, vgrid, GFS_scale, pbce_a, alpha_star_a)
+
+  end select
 
 end subroutine Set_pbce_nonBouss
 
